@@ -4,6 +4,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <dirent.h>
+#include <cstdio>
 #include <set>
 #include <map>
 
@@ -31,6 +32,21 @@ static unique_ptr<map<int, set<string_view>>> app_id_to_pkgs_;
 static pthread_mutex_t data_lock = PTHREAD_MUTEX_INITIALIZER;
 
 atomic<bool> denylist_enforced = false;
+
+// ---- SuList (Kitsune Mask style inversion) + custom system-app exclusion ----
+//
+// sulist_mode: when true, only UIDs present in sulist_app_ids get root and are
+//   NOT hidden; every other UID is treated as hidden (MagiskHide applied).
+// sulist_app_ids: app_ids (to_app_id(uid)) that are whitelisted in sulist mode.
+// exclude_app_ids: app_ids that must NEVER be hidden, regardless of mode. This
+//   is what keeps mounted modules (e.g. a theme module) visible to the system
+//   apps they target: those system apps are added here either manually
+//   (/data/adb/sulist_exclude, written by the Magisk app UI) or automatically
+//   by each module that ships a <module>/sulist_exclude file listing the system
+//   packages it needs.
+static bool sulist_mode = false;
+static std::set<int> sulist_app_ids;
+static std::set<int> exclude_app_ids;
 
 static int get_app_id(const vector<int> &users, const string &pkg) {
     struct stat st{};
@@ -415,12 +431,131 @@ void initialize_denylist() {
     }
 }
 
+// Read a file where each non-empty, non-comment line is a package name;
+// resolve each to its app_id and insert into `out`.
+static void read_pkg_file_to_set(const char *path, std::set<int> &out) {
+    FILE *f = fopen(path, "re");
+    if (!f)
+        return;
+    char buf[256];
+    vector<int> users;
+    collect_users(users);
+    while (fgets(buf, sizeof(buf), f)) {
+        int len = (int) strlen(buf);
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' ||
+                           buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+            buf[--len] = 0;
+        if (len == 0 || buf[0] == '#')
+            continue;
+        for (int i = 0; i < len; i++) {
+            if (buf[i] == '#') {
+                len = i;
+                break;
+            }
+        }
+        while (len > 0 && (buf[len - 1] == ' ' || buf[len - 1] == '\t'))
+            buf[--len] = 0;
+        if (len == 0)
+            continue;
+        int app_id = get_app_id(users, std::string(buf, len));
+        if (app_id > 0)
+            out.insert(app_id);
+    }
+    fclose(f);
+}
+
+void load_sulist_config() {
+    sulist_mode = false;
+    sulist_app_ids.clear();
+    exclude_app_ids.clear();
+
+    {
+        FILE *f = fopen("/data/adb/sulist_mode", "re");
+        if (f) {
+            char c = 0;
+            if (fread(&c, 1, 1, f) > 0 && c == '1')
+                sulist_mode = true;
+            fclose(f);
+        }
+    }
+
+    // Apps explicitly whitelisted in sulist mode.
+    read_pkg_file_to_set("/data/adb/sulist", sulist_app_ids);
+
+    // Manual exclusions (the Magisk app UI writes package names here).
+    read_pkg_file_to_set("/data/adb/sulist_exclude", exclude_app_ids);
+
+    // Auto exclusions: every mounted module may declare the system apps it
+    // needs via a <module>/sulist_exclude file, so those apps keep seeing the
+    // module mounts (e.g. a theme module keeps theming the system UI).
+    if (DIR *mods = opendir("/data/adb/modules")) {
+        struct dirent *e;
+        while ((e = readdir(mods))) {
+            if (e->d_name[0] == '.')
+                continue;
+            char path[PATH_MAX];
+            snprintf(path, sizeof(path), "/data/adb/modules/%s/sulist_exclude", e->d_name);
+            read_pkg_file_to_set(path, exclude_app_ids);
+        }
+        closedir(mods);
+    }
+
+    LOGI("sulist: mode=%d sulist_apps=%zu exclude_apps=%zu\n",
+         (int) sulist_mode, sulist_app_ids.size(), exclude_app_ids.size());
+}
+
+void initialize_sulist() {
+    load_sulist_config();
+    if (!sulist_mode)
+        return;
+    // Reuse the denylist enforcement machinery so the hide actually performs
+    // the mount namespace unmounts.
+    if (!denylist_enforced) {
+        if (access("/proc/self/ns/mnt", F_OK) != 0) {
+            LOGW("sulist: kernel lacks mount namespace support\n");
+            return;
+        }
+        if (procfp == nullptr && (procfp = opendir("/proc")) == nullptr)
+            return;
+        denylist_enforced = true;
+        if (!MagiskD::Get().zygisk_enabled()) {
+            if (new_daemon_thread(&logcat)) {
+                denylist_enforced = false;
+                return;
+            }
+        }
+        if (SDK_INT >= 29) {
+            kill_process("usap32", true);
+            kill_process("usap64", true);
+            kill_process<&proc_context_match>("u:r:app_zygote:s0", true);
+        }
+    }
+    LOGI("* SuList mode enabled\n");
+}
+
 bool is_deny_target(int uid, string_view process) {
     mutex_guard lock(data_lock);
+    // Lazily load sulist/exclusion config in this process if not done yet.
+    if (!sulist_loaded)
+        load_sulist_config();
     if (!ensure_data())
         return false;
 
     int app_id = to_app_id(uid);
+
+    // Custom system-app exclusion: these apps must always keep seeing the
+    // mounted modules (e.g. a themed system app), so they are never hidden,
+    // in either denylist or sulist mode.
+    if (exclude_app_ids.count(app_id))
+        return false;
+
+    if (sulist_mode) {
+        // Inversion mode (Kitsune Mask): only apps in the sulist are NOT
+        // hidden; everything else (including non-excluded system apps) is.
+        return !sulist_app_ids.count(app_id);
+    }
+
+    // Standard denylist mode (unchanged).
     if (app_id >= 90000) {
         if (auto it = pkg_to_procs.find(ISOLATED_MAGIC); it != pkg_to_procs.end()) {
             for (const auto &s : it->second) {

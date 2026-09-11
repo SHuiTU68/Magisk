@@ -377,6 +377,32 @@ private fun MagiskSection(
                 summary = stringResource(CoreR.string.settings_denylist_config_summary),
                 onClick = { viewModel.navigateToDenyList() }
             )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            // SuList
+            val sulistMode by viewModel.sulistMode.collectAsStateWithLifecycle()
+            SettingsSwitch(
+                title = stringResource(CoreR.string.settings_sulist_title),
+                summary = stringResource(CoreR.string.settings_sulist_summary),
+                checked = sulistMode,
+                onCheckedChange = { viewModel.toggleSuListMode(it) }
+            )
+
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            // SuList Config
+            SettingsArrow(
+                title = stringResource(CoreR.string.settings_sulist_config_title),
+                summary = stringResource(CoreR.string.settings_sulist_config_summary),
+                onClick = { viewModel.navigateToSuList() }
+            )
         }
     }
 }

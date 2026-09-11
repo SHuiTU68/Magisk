@@ -41,6 +41,12 @@ int add_list(int client);
 int rm_list(int client);
 void ls_list(int client);
 
+// SuList (Kitsune Mask style inversion) + custom system-app exclusion
+void load_sulist_config();
+void initialize_sulist();
+void sulist_handler(int client);
+int sulist_cli(rust::Vec<rust::String> &args);
+
 bool proc_context_match(int pid, std::string_view context);
 void *logcat(void *arg);
 extern bool logcat_exit;

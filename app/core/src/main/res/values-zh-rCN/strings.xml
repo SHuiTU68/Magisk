@@ -9,6 +9,7 @@
     <string name="section_home">主页</string>
     <string name="section_theme">主题</string>
     <string name="denylist">排除列表</string>
+    <string name="sulist">SuList</string>
 
     <!--Home-->
     <string name="no_connection">无法连接</string>
@@ -159,6 +160,14 @@
     <string name="settings_denylist_summary">Magisk 不会修改列表中的进程</string>
     <string name="settings_denylist_config_title">配置排除列表</string>
     <string name="settings_denylist_config_summary">选择加入排除列表的进程</string>
+    <string name="settings_sulist_title">遵守 SuList（反转模式）</string>
+    <string name="settings_sulist_summary">只有 SuList 中的应用获得 root 且不隐藏，其余全部隐藏</string>
+    <string name="settings_sulist_config_title">配置 SuList</string>
+    <string name="settings_sulist_config_summary">选择加入 SuList 与“永不隐藏”排除列表的应用</string>
+    <string name="sulist_mode_hint">反转模式：仅列表中的应用保留 root 且不被隐藏</string>
+    <string name="sulist_tab_sulist">SuList</string>
+    <string name="sulist_tab_exclude">永不隐藏</string>
+    <string name="sulist_exclude_hint">被排除的应用始终可见模块挂载（例如主题化系统应用）</string>
     <string name="settings_hosts_title">Systemless hosts</string>
     <string name="settings_hosts_summary">为广告屏蔽应用提供 Systemless hosts 支持</string>
     <string name="settings_hosts_toast">已添加 systemless hosts 模块</string>

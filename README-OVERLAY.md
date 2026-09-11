@@ -43,10 +43,17 @@ overlay 挂载虽然是全局的,但 `revert_unmount` 已适配:对 denylist 进
 
 ## 内核模块
 
-源码在 `native/lkm/overlay_hide.c`,通过 kprobe 解析未导出符号
-(`kallsyms_lookup_name`、`set_memory_rw/ro`、`vfs_statfs`),钩住
-`mounts_op` 等 seq_operations 的 `show` 函数做行级过滤,并直接改写 overlay
-超级块的 `s_magic`。
+源码在 `native/lkm/overlay_hide.c`。符号解析使用内核原生
+`kallsyms_on_each_symbol()` 遍历符号表(无需解析 `kallsyms_lookup_name`),
+钩子改用内核自带的 **动态 ftrace** 基础设施拦截 `mounts_op` 等
+`seq_operations` 的 `show` 函数做行级过滤,并直接改写 overlay 超级块的
+`s_magic`。
+
+> 相比早期实现,本版本**完全移除了 kprobe**:不再在任意内核地址上安装 int3/brk
+> 断点,也不再 `set_memory_rw/ro` 手工改写 `.rodata` 里的函数指针。kprobe 的
+> 断点本身正是 rootkit / 钩子检测工具重点扫描的特征(侧信道),而 ftrace 是
+> 内核广泛使用的第一公民机制,其唯一改动是 `.text` 中标准的 fentry
+> nop → jump 站点,检测面大幅降低。
 
 构建(需与设备 KMI 匹配的 GKI 内核树,如 `android13-5.15`):
 
@@ -71,8 +78,10 @@ adb shell su -c 'chown 0:0 /data/adb/lkm/overlay_hide.ko; chmod 600 /data/adb/lk
 
 ## 已知限制
 
-- 需要 `CONFIG_OVERLAY_FS=y`(GKI 内核均开启)、`CONFIG_KPROBES=y`;开启模块
-  签名强制的内核无法加载 ko,会走 Magic Mount 回退。
+- 需要 `CONFIG_OVERLAY_FS=y`(GKI 内核均开启)、`CONFIG_FTRACE=y`、
+  `CONFIG_DYNAMIC_FTRACE=y` 以及 `CONFIG_KALLSYMS=y`(用于
+  `kallsyms_on_each_symbol` 解析未导出符号);开启模块签名强制的内核无法加载
+  ko,会走 Magic Mount 回退。不再依赖 `CONFIG_KPROBES`。
 - DenyList 卸载依赖命名空间快照时机,极端场景(应用在卸载前已缓存 mountinfo)
   效果可能不如 Magic Mount。
 - 被覆盖分区/ext4 目录的 `st_dev` 会变为 overlay 的匿名设备号。
@@ -86,5 +95,15 @@ adb shell su -c 'chown 0:0 /data/adb/lkm/overlay_hide.ko; chmod 600 /data/adb/lk
 - `native/src/core/module.rs`:OverlayFS 后端 + Step 4 分支与回退
 - `native/src/core/lkm.rs`:`finit_module` 加载器、staging 路径记录与 `/proc/ovl_hide` 控制通道
 - `native/src/core/mount.rs`:`revert_unmount`(DenyList)适配 overlay 挂载与 staging 卸载
-- `native/src/core/lib.rs`:注册 `lkm` 模块
-- `native/lkm/overlay_hide.c` + `native/lkm/Makefile`:配套内核模块
+- `native/src/core/lib.rs`:注册 `lkm` 模块 + SuList FFI(`sulist_cli` /
+  `initialize_sulist` / `sulist_handler`)+ `RequestCode::SULIST`
+- `native/src/core/deny/deny.hpp` / `include/core.hpp`:SuList 声明
+- `native/src/core/deny/utils.cpp`:`is_deny_target` 反转 + 排除、`read_pkg_file_to_set` /
+  `load_sulist_config` / `initialize_sulist`(含每进程惰性加载)
+- `native/src/core/deny/cli.cpp`:`magisk --sulist` CLI 与 daemon 端
+  `sulist_handler`(配置变更推送给 daemon)
+- `native/src/core/magisk.rs`:`--sulist` 子命令与帮助
+- `native/src/core/bootstages.rs`:post-fs-data 阶段调用 `initialize_sulist()`
+- `native/src/core/daemon.rs`:路由 `RequestCode::SULIST` 至 `sulist_handler`
+- `native/lkm/overlay_hide.c` + `native/lkm/Makefile`:配套内核模块(ftrace 版)
+- `README-OVERLAY.md`:本说明

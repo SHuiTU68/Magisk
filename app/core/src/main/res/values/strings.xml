@@ -9,6 +9,7 @@
     <string name="section_home">Home</string>
     <string name="section_theme">Themes</string>
     <string name="denylist">DenyList</string>
+    <string name="sulist">SuList</string>
 
     <!--Home-->
     <string name="no_connection">No connection available</string>
@@ -159,6 +160,14 @@
     <string name="settings_denylist_summary">Processes on the denylist will have all Magisk modifications reverted</string>
     <string name="settings_denylist_config_title">Configure DenyList</string>
     <string name="settings_denylist_config_summary">Select the processes to be included on the denylist</string>
+    <string name="settings_sulist_title">Enforce SuList (inversion)</string>
+    <string name="settings_sulist_summary">Only apps in the SuList get root and stay visible; everything else is hidden</string>
+    <string name="settings_sulist_config_title">Configure SuList</string>
+    <string name="settings_sulist_config_summary">Select apps for the SuList and the never-hide exclusion list</string>
+    <string name="sulist_mode_hint">Inversion mode: only listed apps keep root and are not hidden</string>
+    <string name="sulist_tab_sulist">SuList</string>
+    <string name="sulist_tab_exclude">Never hide</string>
+    <string name="sulist_exclude_hint">Excluded apps always see module mounts (e.g. themed system apps)</string>
     <string name="settings_hosts_title">Systemless hosts</string>
     <string name="settings_hosts_summary">Systemless hosts support for ad blocking apps</string>
     <string name="settings_hosts_toast">Added systemless hosts module</string>

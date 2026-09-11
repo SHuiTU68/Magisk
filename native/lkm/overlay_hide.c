@@ -26,10 +26,17 @@
 //   apply <path>    if <path> resolves to an overlay superblock, rewrite its
 //                   s_magic with the value recorded for <path>
 //
-// Symbols that are not exported to modules (kallsyms_lookup_name,
-// set_memory_rw/ro) are resolved through a kprobe on kallsyms_lookup_name. If
-// kprobes are unavailable the module fails to load and Magisk's userspace
-// falls back to Magic Mount. vfs_statfs and kern_path are exported symbols.
+// Anti side-channel notes (vs. the previous kprobe based design):
+//   * No kprobe is registered at any point. Symbol resolution is done with
+//     kallsyms_on_each_symbol(), which iterates the kernel symbol table
+//     without ever installing a breakpoint (kprobes leave an observable int3 /
+//     brk instruction at the probed address that root/hook detectors scan for).
+//   * The seq_operations.show callbacks are intercepted with the kernel's own
+//     dynamic ftrace infrastructure instead of overwriting the .rodata function
+//     pointer with set_memory_rw/ro. ftrace is a first-class, widely used
+//     kernel mechanism; the only modification it performs is the standard
+//     fentry nop -> jump site in .text, which is far less indicative of a
+//     "rootkit" than hand-patched read-only data.
 //
 // Build against the matching GKI kernel tree (see native/lkm/Makefile).
 
@@ -46,13 +53,17 @@
 #include <linux/namei.h>
 #include <linux/path.h>
 #include <linux/statfs.h>
-#include <linux/kprobes.h>
+#include <linux/kallsyms.h>
+#include <linux/ftrace.h>
+#include <linux/ftrace_regs.h>
 #include <linux/capability.h>
+#include <linux/slab.h>
+#include <linux/smp.h>
 #include <linux/string.h>
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("SHuiTU68");
-MODULE_DESCRIPTION("Magisk OverlayFS backend: statfs f_type spoofing and mount entry hiding");
+MODULE_DESCRIPTION("Magisk OverlayFS backend: statfs f_type spoofing and mount entry hiding (ftrace based)");
 
 #define MAX_RECORDS	16
 #define MAX_PATH	128
@@ -70,19 +81,13 @@ static int record_count;
 static char marker[MAX_MARKER + 1];
 static int marker_len;
 
-static unsigned long (*kln)(const char *name);
-static int (*set_memory_rw_p)(unsigned long addr, int numpages);
-static int (*set_memory_ro_p)(unsigned long addr, int numpages);
-
-static unsigned long start_rodata;
-static unsigned long end_rodata;
-
+// Per intercepted seq_operations: the real .show (also the ftrace target
+// address) and our wrapper that runs in its place.
 struct seq_target {
-	struct seq_operations *ops;
 	int (*orig_show)(struct seq_file *, void *);
-	bool was_rodata;
+	int (*wrapper)(struct seq_file *, void *);
+	struct ftrace_ops ops;
 };
-
 static struct seq_target targets[MAX_TARGETS];
 static int ntargets;
 
@@ -92,10 +97,11 @@ static const char *ops_names[MAX_TARGETS] = {
 	"mountstats_op",
 };
 
-static bool addr_is_rodata(unsigned long addr)
-{
-	return start_rodata && end_rodata && addr >= start_rodata && addr < end_rodata;
-}
+// Per-CPU recursion guard. When our ftrace handler redirects execution into a
+// wrapper, the wrapper calls the original .show, which re-enters the same
+// ftrace hook; the guard makes the handler a no-op on that re-entry so the
+// original function executes normally.
+static DEFINE_PER_CPU(bool, ovl_in_hook);
 
 // Remove every output line that mentions the staging marker. seq_file may
 // accumulate several records in m->buf before flushing, so scan line by line.
@@ -138,86 +144,121 @@ static void filter_seq(struct seq_file *m)
 	}
 }
 
-#define WRAPPER(n)							\
-static int ovl_show_##n(struct seq_file *m, void *v)			\
-{									\
-	int ret = targets[n].orig_show(m, v);				\
-	if (ret == 0)							\
-		filter_seq(m);						\
-	return ret;							\
-}
-
-WRAPPER(0)
-WRAPPER(1)
-WRAPPER(2)
+static int ovl_show_0(struct seq_file *m, void *v);
+static int ovl_show_1(struct seq_file *m, void *v);
+static int ovl_show_2(struct seq_file *m, void *v);
 
 static int (*wrappers[MAX_TARGETS])(struct seq_file *, void *) = {
 	ovl_show_0, ovl_show_1, ovl_show_2,
 };
 
-// Swap ops->show with our wrapper. The seq_operations structs may live in
-// .rodata (const) depending on kernel version: only then toggle the page
-// permissions, and restore them right after. Writing through a .data pointer
-// needs no permission change, and marking .data read-only would corrupt
-// unrelated kernel state.
-static int patch_one(struct seq_target *t, const char *name)
+static void ovl_ftrace_handler(unsigned long ip, unsigned long parent_ip,
+			       struct ftrace_ops *ops, struct ftrace_regs *fregs)
 {
-	unsigned long addr;
-	struct seq_operations *ops;
+	struct pt_regs *regs = ftrace_get_regs(fregs);
+	struct seq_target *t;
 
-	addr = kln(name);
-	if (!addr) {
-		pr_info("symbol %s not found, skipping\n", name);
-		return -ENOENT;
+	if (!regs)
+		return;
+	if (*this_cpu_ptr(&ovl_in_hook))
+		return; // already inside a wrapper, let the original run
+
+	t = container_of(ops, struct seq_target, ops);
+	regs->ip = (unsigned long)t->wrapper;
+}
+
+#define DEFINE_WRAPPER(n)						\
+static int ovl_show_##n(struct seq_file *m, void *v)			\
+{									\
+	int ret;							\
+	*this_cpu_ptr(&ovl_in_hook) = true;				\
+	ret = targets[n].orig_show(m, v);				\
+	*this_cpu_ptr(&ovl_in_hook) = false;				\
+	if (ret == 0)							\
+		filter_seq(m);						\
+	return ret;							\
+}
+
+DEFINE_WRAPPER(0)
+DEFINE_WRAPPER(1)
+DEFINE_WRAPPER(2)
+
+// Resolve the .show callback of each target seq_operations via the kernel
+// symbol table. No kprobe / breakpoint is involved.
+static int find_show_symbols(void *data, const char *name,
+			     struct module *mod, unsigned long addr)
+{
+	int i;
+
+	if (mod) // only care about symbols in the core kernel image
+		return 0;
+
+	for (i = 0; i < MAX_TARGETS; i++) {
+		if (strcmp(name, ops_names[i]) == 0) {
+			struct seq_operations *ops = (struct seq_operations *)addr;
+			if (ops->show) {
+				targets[i].orig_show = ops->show;
+				pr_info("resolved %s -> show=%ps\n", name,
+					ops->show);
+			} else {
+				pr_info("%s has no show callback\n", name);
+			}
+			break;
+		}
 	}
-	ops = (struct seq_operations *)addr;
-	if (!ops->show) {
-		pr_info("%s has no show callback\n", name);
-		return -EINVAL;
-	}
-
-	t->ops = ops;
-	t->orig_show = ops->show;
-	t->was_rodata = addr_is_rodata((unsigned long)&ops->show);
-
-	if (t->was_rodata)
-		set_memory_rw_p((unsigned long)&ops->show, 1);
-	ops->show = wrappers[ntargets];
-	if (t->was_rodata)
-		set_memory_ro_p((unsigned long)&ops->show, 1);
-
-	pr_info("hooked %s%s\n", name, t->was_rodata ? " (rodata)" : "");
 	return 0;
 }
 
-static void unpatch_one(struct seq_target *t)
+static int hook_one(struct seq_target *t)
 {
-	if (!t->ops)
-		return;
-	if (t->was_rodata)
-		set_memory_rw_p((unsigned long)&t->ops->show, 1);
-	t->ops->show = t->orig_show;
-	if (t->was_rodata)
-		set_memory_ro_p((unsigned long)&t->ops->show, 1);
+	int ret;
+
+	if (!t->orig_show)
+		return -ENOENT;
+
+	memset(&t->ops, 0, sizeof(t->ops));
+	t->ops.func = ovl_ftrace_handler;
+	t->ops.flags = FTRACE_OPS_FL_SAVE_REGS | FTRACE_OPS_FL_IPMODIFY |
+		       FTRACE_OPS_FL_RECURSION_SAFE;
+
+	ret = ftrace_set_filter_ip(&t->ops, (unsigned long)t->orig_show, 0, 0);
+	if (ret) {
+		pr_warn("ftrace_set_filter_ip failed (%d)\n", ret);
+		return ret;
+	}
+	ret = register_ftrace_function(&t->ops);
+	if (ret) {
+		pr_warn("register_ftrace_function failed (%d)\n", ret);
+		return ret;
+	}
+	return 0;
 }
 
-static int patch_seq_ops(void)
+static void unhook_one(struct seq_target *t)
+{
+	if (!t->orig_show)
+		return;
+	unregister_ftrace_function(&t->ops);
+}
+
+static int hook_seq_ops(void)
 {
 	int i;
 
 	for (i = 0; i < MAX_TARGETS; i++) {
-		if (patch_one(&targets[i], ops_names[i]) == 0)
+		targets[i].wrapper = wrappers[i];
+		if (hook_one(&targets[i]) == 0)
 			ntargets++;
 	}
 	return ntargets > 0 ? 0 : -ENOENT;
 }
 
-static void unpatch_seq_ops(void)
+static void unhook_seq_ops(void)
 {
 	int i;
 
 	for (i = 0; i < ntargets; i++)
-		unpatch_one(&targets[i]);
+		unhook_one(&targets[i]);
 	ntargets = 0;
 }
 
@@ -312,46 +353,28 @@ static const struct proc_ops ctl_ops = {
 
 static int __init ovl_hide_init(void)
 {
-	struct kprobe kp = {
-		.symbol_name = "kallsyms_lookup_name",
-	};
 	int ret;
 
-	ret = register_kprobe(&kp);
-	if (ret < 0) {
-		pr_err("kprobe on kallsyms_lookup_name failed: %d\n", ret);
-		return ret;
-	}
-	kln = (unsigned long (*)(const char *name))kp.addr;
-	unregister_kprobe(&kp);
-	if (!kln)
-		return -ENOENT;
+	kallsyms_on_each_symbol(find_show_symbols, NULL);
 
-	set_memory_rw_p = (int (*)(unsigned long, int))kln("set_memory_rw");
-	set_memory_ro_p = (int (*)(unsigned long, int))kln("set_memory_ro");
-	start_rodata = kln("__start_rodata");
-	end_rodata = kln("__end_rodata");
-	if (!set_memory_rw_p || !set_memory_ro_p) {
-		pr_err("set_memory_rw/ro unavailable\n");
-		return -ENOENT;
-	}
-
-	ret = patch_seq_ops();
-	if (ret)
+	if (hook_seq_ops()) {
 		pr_warn("no seq_operations hooked; mount entries stay visible\n");
+	} else {
+		pr_info("hooked %d seq_operations via ftrace\n", ntargets);
+	}
 
 	if (!proc_create("ovl_hide", 0200, NULL, &ctl_ops)) {
-		unpatch_seq_ops();
+		unhook_seq_ops();
 		return -ENOMEM;
 	}
 
-	pr_info("loaded\n");
+	pr_info("loaded (ftrace based)\n");
 	return 0;
 }
 
 static void __exit ovl_hide_exit(void)
 {
-	unpatch_seq_ops();
+	unhook_seq_ops();
 	remove_proc_entry("ovl_hide", NULL);
 	pr_info("unloaded\n");
 }

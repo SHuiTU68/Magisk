@@ -149,3 +149,176 @@ int denylist_cli(rust::Vec<rust::String> &args) {
 return_code:
     return req == DenyRequest::STATUS ? res != DenyResponse::ENFORCED : res != DenyResponse::OK;
 }
+
+// ----------------------------- SuList CLI -----------------------------
+
+[[noreturn]] static void sulist_usage() {
+    fprintf(stderr,
+R"EOF(SuList Config CLI
+
+Usage: magisk --sulist [action [arguments...] ]
+Actions:
+   mode <0|1>        Enable/disable sulist inversion mode
+   status            Show whether sulist mode is on
+   add PKG           Add a package to the sulist (whitelisted / not hidden)
+   rm PKG            Remove a package from the sulist
+   ls                Print the current sulist
+   exclude add PKG   Add a system app to the never-hide exclusion list
+   exclude rm PKG    Remove a system app from the exclusion list
+   exclude ls        Print the exclusion list
+   reload            Reload sulist/exclusion configuration from /data/adb
+
+)EOF");
+    exit(1);
+}
+
+static void file_add_line(const char *path, const char *line) {
+    FILE *f = fopen(path, "a");
+    if (!f)
+        return;
+    fprintf(f, "%s\n", line);
+    fclose(f);
+}
+
+static void file_rm_line(const char *path, const char *line) {
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *out = fopen(tmp, "w");
+    if (!out) {
+        fclose(f);
+        return;
+    }
+    char buf[256];
+    size_t ll = strlen(line);
+    while (fgets(buf, sizeof(buf), f)) {
+        int len = (int) strlen(buf);
+        while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+            buf[--len] = 0;
+        if (len == (int) ll && strncmp(buf, line, ll) == 0)
+            continue;
+        fprintf(out, "%s\n", buf);
+    }
+    fclose(f);
+    fclose(out);
+    rename(tmp, path);
+}
+
+static void file_print(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f)
+        return;
+    char buf[256];
+    while (fgets(buf, sizeof(buf), f))
+        fputs(buf, stdout);
+    fclose(f);
+}
+
+int sulist_cli(rust::Vec<rust::String> &args) {
+    if (args.empty())
+        sulist_usage();
+
+    size_t argc = args.size();
+    std::vector<const char *> argv;
+    ranges::transform(args, std::back_inserter(argv), [](rust::String &arg) { return arg.c_str(); });
+    argv.push_back(nullptr);
+
+    const char *cmd = argv[0];
+    const char *sulist_file = "/data/adb/sulist";
+    const char *exclude_file = "/data/adb/sulist_exclude";
+
+    // Push on-disk changes into the daemon (where is_deny_target actually
+    // runs), so runtime edits take effect without a reboot.
+    auto reload_daemon = []() {
+        int fd = connect_daemon(RequestCode::SULIST);
+        write_int(fd, 0); // RELOAD
+        read_int(fd);
+        close(fd);
+    };
+
+    if (strcmp(cmd, "mode") == 0) {
+        if (argc < 2)
+            sulist_usage();
+        int on = (strcmp(argv[1], "1") == 0) ? 1 : 0;
+        FILE *f = fopen("/data/adb/sulist_mode", "w");
+        if (f) {
+            fputc(on ? '1' : '0', f);
+            fclose(f);
+        }
+        reload_daemon();
+        fprintf(stderr, "sulist mode %s\n", on ? "enabled" : "disabled");
+        return 0;
+    }
+    if (strcmp(cmd, "status") == 0) {
+        FILE *f = fopen("/data/adb/sulist_mode", "r");
+        bool on = false;
+        if (f) {
+            char c = 0;
+            if (fread(&c, 1, 1, f) > 0 && c == '1')
+                on = true;
+            fclose(f);
+        }
+        fprintf(stderr, "sulist mode: %s\n", on ? "on" : "off");
+        return 0;
+    }
+    if (strcmp(cmd, "reload") == 0) {
+        reload_daemon();
+        fprintf(stderr, "sulist config reloaded\n");
+        return 0;
+    }
+    if (strcmp(cmd, "add") == 0 || strcmp(cmd, "rm") == 0) {
+        if (argc < 2)
+            sulist_usage();
+        if (strcmp(cmd, "add") == 0)
+            file_add_line(sulist_file, argv[1]);
+        else
+            file_rm_line(sulist_file, argv[1]);
+        reload_daemon();
+        return 0;
+    }
+    if (strcmp(cmd, "ls") == 0) {
+        file_print(sulist_file);
+        return 0;
+    }
+    if (strcmp(cmd, "exclude") == 0) {
+        if (argc < 2)
+            sulist_usage();
+        const char *sub = argv[1];
+        if (strcmp(sub, "add") == 0) {
+            if (argc < 3)
+                sulist_usage();
+            file_add_line(exclude_file, argv[2]);
+            reload_daemon();
+        } else if (strcmp(sub, "rm") == 0) {
+            if (argc < 3)
+                sulist_usage();
+            file_rm_line(exclude_file, argv[2]);
+            reload_daemon();
+        } else if (strcmp(sub, "ls") == 0) {
+            file_print(exclude_file);
+        } else {
+            sulist_usage();
+        }
+        return 0;
+    }
+    sulist_usage();
+    return 0;
+}
+
+// Daemon side: reload sulist/exclusion config in the daemon process so the
+// hide decision (update_deny_flags -> is_deny_target, which runs in magiskd)
+// picks up on-disk changes made by `magisk --sulist ...`.
+void sulist_handler(int client) {
+    if (client < 0)
+        return;
+    int req = read_int(client);
+    int res = DenyResponse::ERROR;
+    if (req == 0) { // RELOAD
+        initialize_sulist();
+        res = DenyResponse::OK;
+    }
+    write_int(client, res);
+    close(client);
+}

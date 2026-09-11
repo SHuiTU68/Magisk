@@ -30,6 +30,26 @@ class SettingsViewModel : BaseViewModel() {
         navigateTo(Route.DenyList)
     }
 
+    private val _sulistMode = MutableStateFlow(false)
+    val sulistMode: StateFlow<Boolean> = _sulistMode.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val out = Shell.cmd("cat /data/adb/sulist_mode 2>/dev/null").exec().out
+                .firstOrNull()?.trim()
+            _sulistMode.value = out == "1"
+        }
+    }
+
+    fun navigateToSuList() {
+        navigateTo(Route.SuList)
+    }
+
+    fun toggleSuListMode(enabled: Boolean) {
+        _sulistMode.value = enabled
+        Shell.cmd("magisk --sulist mode ${if (enabled) "1" else "0"}").submit()
+    }
+
     fun requestAddShortcut() {
         Shortcuts.addHomeIcon(AppContext)
     }

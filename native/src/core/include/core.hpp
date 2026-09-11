@@ -81,6 +81,11 @@ bool is_deny_target(int uid, std::string_view process);
 void revert_unmount(int pid = -1) noexcept;
 void update_deny_flags(int uid, rust::Str process, uint32_t &flags);
 
+// SuList (Kitsune Mask style inversion) + custom system-app exclusion
+int sulist_cli(rust::Vec<rust::String> &args);
+void initialize_sulist();
+void sulist_handler(int client);
+
 // MagiskSU
 void exec_root_shell(int client, int pid, SuRequest &req, MntNsMode mode);
 

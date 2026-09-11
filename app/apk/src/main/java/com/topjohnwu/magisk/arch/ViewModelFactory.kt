@@ -5,6 +5,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.topjohnwu.magisk.core.di.ServiceLocator
 import com.topjohnwu.magisk.ui.deny.DenyListViewModel
+import com.topjohnwu.magisk.ui.sulist.SuListViewModel
 import com.topjohnwu.magisk.ui.flash.FlashViewModel
 import com.topjohnwu.magisk.ui.home.HomeViewModel
 import com.topjohnwu.magisk.ui.install.InstallViewModel
@@ -22,6 +23,7 @@ val VMFactory: ViewModelProvider.Factory = viewModelFactory {
     initializer { InstallViewModel(ServiceLocator.networkService) }
     initializer { SuRequestViewModel(ServiceLocator.policyDB, ServiceLocator.timeoutPrefs) }
     initializer { DenyListViewModel() }
+    initializer { SuListViewModel() }
     initializer { FlashViewModel() }
     initializer { ActionViewModel() }
     initializer { ModuleViewModel() }

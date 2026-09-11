@@ -2,7 +2,7 @@ use crate::consts::{APP_PACKAGE_NAME, BBPATH, DATABIN, MODULEROOT, SECURE_DIR};
 use crate::daemon::MagiskD;
 use crate::ffi::{
     DbEntryKey, RequestCode, check_key_combo, exec_common_scripts, exec_module_scripts,
-    get_magisk_tmp, initialize_denylist,
+    get_magisk_tmp, initialize_denylist, initialize_sulist,
 };
 use crate::logging::setup_logfile;
 use crate::module::disable_modules;
@@ -154,6 +154,7 @@ impl MagiskD {
             Ordering::Release,
         );
         initialize_denylist();
+        initialize_sulist();
         self.handle_modules();
         clean_mounts();
 

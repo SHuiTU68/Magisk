@@ -58,6 +58,7 @@ pub mod ffi {
         SUPERUSER,
         ZYGOTE_RESTART,
         DENYLIST,
+        SULIST,
         SQLITE_CMD,
         REMOVE_MODULES,
         ZYGISK,
@@ -168,6 +169,11 @@ pub mod ffi {
         fn denylist_cli(args: &mut Vec<String>) -> i32;
         fn denylist_handler(client: i32);
         fn scan_deny_apps();
+
+        // SuList
+        fn sulist_cli(args: &mut Vec<String>) -> i32;
+        fn initialize_sulist();
+        fn sulist_handler(client: i32);
 
         include!("include/sqlite.hpp");
 
