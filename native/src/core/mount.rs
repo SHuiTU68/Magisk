@@ -1,5 +1,6 @@
 use crate::consts::{MODULEMNT, MODULEROOT, PREINITDEV, PREINITMIRR, WORKERDIR};
 use crate::ffi::{get_magisk_tmp, resolve_preinit_dir, switch_mnt_ns};
+use crate::lkm;
 use crate::resetprop::get_prop;
 use base::{
     FsPathBuilder, LibcReturn, LoggedResult, MountInfo, ResultExt, Utf8CStr, Utf8CStrBuf, cstr,
@@ -239,6 +240,18 @@ pub fn revert_unmount(pid: i32) {
     for info in parse_mount_info("self") {
         if info.source == "magisk" || info.root.starts_with("/adb/modules") {
             targets.push(info.target);
+        }
+    }
+
+    // When the OverlayFS backend is active, also unmount the per-partition
+    // overlay mounts (their lowerdir/upperdir/workdir options reference the
+    // staging directory) and the staging tmpfs itself, so denied processes
+    // see the clean unmodified partitions.
+    if let Some(stage) = lkm::staging() {
+        for info in parse_mount_info("self") {
+            if info.target == stage || info.fs_option.contains(stage) {
+                targets.push(info.target);
+            }
         }
     }
 

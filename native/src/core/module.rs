@@ -1,15 +1,18 @@
-use crate::consts::{MODULEMNT, MODULEROOT, MODULEUPGRADE, WORKERDIR};
+use crate::consts::{MODULEMNT, MODULEROOT, MODULEUPGRADE, SECURE_DIR, WORKERDIR};
 use crate::daemon::MagiskD;
 use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
+use crate::lkm;
 use crate::mount::setup_module_mount;
 use crate::resetprop::load_prop_file;
+use base::const_format::concatcp;
 use base::{
-    DirEntry, Directory, FsPathBuilder, LoggedResult, OsResult, ResultExt, SilentLogExt, Utf8CStr,
-    Utf8CStrBuf, Utf8CString, WalkResult, clone_attr, cstr, debug, error, info, libc, raw_cstr,
-    warn,
+    DirEntry, Directory, FsPathBuilder, LibcReturn, LoggedResult, OsResult, ResultExt,
+    SilentLogExt, Utf8CStr, Utf8CStrBuf, Utf8CString, WalkResult, clone_attr, cstr, debug, error,
+    info, libc, parse_mount_info, raw_cstr, warn,
 };
 use nix::fcntl::OFlag;
 use nix::mount::MsFlags;
+use nix::sys::stat::{Mode, SFlag, mknod};
 use nix::unistd::UnlinkatFlags;
 use std::collections::BTreeMap;
 use std::os::fd::IntoRawFd;
@@ -436,6 +439,336 @@ fn get_path_env() -> String {
     std::env::var_os("PATH")
         .and_then(|s| s.into_string().ok())
         .unwrap_or_default()
+}
+
+// ========================= OverlayFS mount backend =========================
+//
+// An alternative to Magic Mount. Instead of creating hundreds of bind mounts
+// and tmpfs mirrors, all module content (including Magisk's own injected
+// binaries and applet symlinks) is materialized into a randomly named tmpfs
+// staging directory, and a single read-only OverlayFS mount is created per
+// read-only partition:
+//
+//   mount -t overlay overlay /system \
+//       -o ro,nosuid,nodev,lowerdir=/system,upperdir=/mnt/vendor/my_xxxxxx/system,workdir=...
+//
+// The staging upperdir carries real symlinks (su -> ./magisk), replaced files
+// and whiteout device nodes (c 0:0) for file removal and directory .replace
+// support, so the Magic Mount worker/mirror machinery is entirely unnecessary.
+//
+// The staging directory is named like an OEM mount (e.g. /mnt/vendor/my_ab12cd)
+// and the name is randomized on every boot. The companion loadable kernel
+// module (native/lkm/overlay_hide.ko) is required and provides:
+//   - statfs f_type spoofing: the overlay superblock's s_magic is rewritten to
+//     the underlying partition's filesystem magic
+//   - mount entry hiding: every /proc/*/mounts and /proc/*/mountinfo line
+//     mentioning the randomized staging name is filtered out
+//
+// If anything fails (no kernel module, submounts below a partition root,
+// mount errors, missing CONFIG_OVERLAY_FS), everything is rolled back and we
+// transparently fall back to Magic Mount.
+//
+// Known limitations:
+//   - The overlaid partitions report a different st_dev than before.
+//   - DenyList unmounting relies on revert_unmount() also detaching the
+//     overlay mounts and the staging tmpfs in the target namespace.
+
+const OVERLAY_DISABLE: &str = concatcp!(SECURE_DIR, "/disable_overlay_mount");
+
+fn overlay_random_name() -> String {
+    use std::io::Read;
+
+    let mut seed = [0u8; 4];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        let _ = f.read_exact(&mut seed);
+    }
+    let val = u32::from_le_bytes(seed) & 0xFFFFFF;
+    format!("my_{val:06x}")
+}
+
+// A partition root can only be overlaid if there are no sub-mounts below it:
+// overlayfs would occlude those sub-mounts. The root itself does not need to
+// be a separate mount point; overlaying a plain directory works as well.
+fn overlay_check_partition(dir: &str) -> bool {
+    let real = format!("/{dir}");
+    let prefix = format!("{real}/");
+    let mut found = false;
+    for info in parse_mount_info("self") {
+        if info.target == real {
+            found = true;
+        } else if info.target.starts_with(&prefix) {
+            warn!(
+                "overlay: submount '{}' under '{}' is not supported",
+                info.target, real
+            );
+            return false;
+        }
+    }
+    if !found {
+        debug!("overlay: '{}' is not a separate mount point", real);
+    }
+    true
+}
+
+fn overlay_create_staging(name: &str) -> Option<String> {
+    let mut root = format!("/mnt/vendor/{name}");
+    {
+        let mut r = root.clone();
+        let r_c = Utf8CStr::from_string(&mut r);
+        if r_c.mkdirs(0o755).is_err() {
+            // Fall back into Magisk's private tmpfs; mimicry is lost but the
+            // backend still works.
+            root = format!("{}/.magisk/{name}", get_magisk_tmp().as_str());
+            let mut a = root.clone();
+            let a_c = Utf8CStr::from_string(&mut a);
+            if a_c.mkdirs(0o755).is_err() {
+                return None;
+            }
+        }
+    }
+    let mut src = name.to_string();
+    let src_c = Utf8CStr::from_string(&mut src);
+    let mut r = root.clone();
+    let r_c = Utf8CStr::from_string(&mut r);
+    let flags = MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    nix::mount::mount(
+        Some(src_c),
+        r_c,
+        Some(cstr!("tmpfs")),
+        flags,
+        Some(cstr!("mode=0755")),
+    )
+    .check_os_err("mount_tmpfs", Some(r_c), None)
+    .ok()?;
+    Some(root)
+}
+
+fn overlay_mirror_attr(real: &str, staging: &str) {
+    let mut r = real.to_string();
+    let mut s = staging.to_string();
+    let r_c = Utf8CStr::from_string(&mut r);
+    let s_c = Utf8CStr::from_string(&mut s);
+    if r_c.exists() {
+        // clone_attr also clones the SELinux context
+        clone_attr(r_c, s_c).log_ok();
+    }
+}
+
+fn overlay_copy_file(src: &Utf8CStr, real: &str, staging: &str) -> LoggedResult<()> {
+    std::fs::copy(Path::new(src.as_str()), Path::new(staging))?;
+
+    // Restore attributes: prefer the attributes of the file being replaced,
+    // but for injected files (e.g. the su applets) there is no real
+    // counterpart, so keep the source attributes instead.
+    let mut r = real.to_string();
+    let r_c = Utf8CStr::from_string(&mut r);
+    let mut s = staging.to_string();
+    let s_c = Utf8CStr::from_string(&mut s);
+    if r_c.exists() {
+        // clone_attr also clones the SELinux context
+        clone_attr(r_c, s_c).log_ok();
+    } else {
+        clone_attr(src, s_c).log_ok();
+    }
+    Ok(())
+}
+
+fn overlay_whiteout(staging: &str) -> LoggedResult<()> {
+    let mut s = staging.to_string();
+    let s_c = Utf8CStr::from_string(&mut s);
+    mknod(
+        s_c,
+        SFlag::S_IFCHR,
+        Mode::from_bits_truncate(0o600),
+        0, // overlayfs whiteout device is 0:0
+    )
+    .check_os_err("mknod", Some(s_c), None)?;
+    Ok(())
+}
+
+// Materialize the virtual filesystem tree into the staging directory, which
+// will become the upperdir of the partition's OverlayFS mount.
+fn overlay_materialize(node: &FsNode, staging: &str, real: &str) -> LoggedResult<()> {
+    let FsNode::Directory { children } = node else {
+        return Ok(());
+    };
+
+    {
+        let mut s = staging.to_string();
+        let s_c = Utf8CStr::from_string(&mut s);
+        s_c.mkdirs(0o755)?;
+    }
+    overlay_mirror_attr(real, staging);
+
+    let had_replace = children.contains_key(".replace");
+
+    for (name, child) in children {
+        if name == ".replace" {
+            continue;
+        }
+        let sub_stage = format!("{staging}/{name}");
+        let sub_real = format!("{real}/{name}");
+        match child {
+            FsNode::Directory { .. } => {
+                overlay_materialize(child, &sub_stage, &sub_real)?;
+            }
+            FsNode::File { src } => {
+                overlay_copy_file(src, &sub_real, &sub_stage)?;
+            }
+            FsNode::Symlink { target } => {
+                let mut ss = sub_stage.clone();
+                let ss_c = Utf8CStr::from_string(&mut ss);
+                ss_c.create_symlink_to(target)?;
+                overlay_mirror_attr(&sub_real, &sub_stage);
+            }
+            FsNode::MagiskLink => {
+                let target = if name == "supolicy" {
+                    cstr!("./magiskpolicy")
+                } else {
+                    cstr!("./magisk")
+                };
+                let mut ss = sub_stage.clone();
+                let ss_c = Utf8CStr::from_string(&mut ss);
+                ss_c.create_symlink_to(target)?;
+            }
+            FsNode::Whiteout => overlay_whiteout(&sub_stage)?,
+        }
+    }
+
+    if had_replace {
+        // The modules want to completely replace this directory: create
+        // overlayfs whiteout devices for every real entry that modules do not
+        // provide, so the underlying content is fully hidden.
+        let mut r = real.to_string();
+        let r_c = Utf8CStr::from_string(&mut r);
+        if let Ok(mut dir) = Directory::open(r_c) {
+            while let Ok(Some(e)) = dir.read() {
+                let name = e.name().as_str().to_string();
+                if children.contains_key(name.as_str()) {
+                    continue;
+                }
+                overlay_whiteout(&format!("{staging}/{name}"))?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn overlay_partition_flags(real: &str) -> MsFlags {
+    let mut flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    for info in parse_mount_info("self") {
+        if info.target == real {
+            for opt in info.fs_option.split(',') {
+                match opt {
+                    "noatime" => flags |= MsFlags::MS_NOATIME,
+                    "nodiratime" => flags |= MsFlags::MS_NODIRATIME,
+                    "noexec" => flags |= MsFlags::MS_NOEXEC,
+                    _ => {}
+                }
+            }
+            break;
+        }
+    }
+    flags
+}
+
+fn overlay_mount_partition(dir: &str, node: &FsNode, stage_root: &str) -> LoggedResult<()> {
+    // Nothing was modified under this partition, no overlay needed
+    if let FsNode::Directory { children } = node
+        && children.is_empty()
+    {
+        return Ok(());
+    }
+
+    let real = format!("/{dir}");
+    let stage = format!("{stage_root}/{dir}");
+    let work = format!("{stage_root}/.work_{dir}");
+
+    overlay_materialize(node, &stage, &real)?;
+
+    let mut w = work.clone();
+    let w_c = Utf8CStr::from_string(&mut w);
+    w_c.mkdirs(0o000)?;
+
+    let mut data_s = format!("lowerdir={real},upperdir={stage},workdir={work}");
+    let data_c = Utf8CStr::from_string(&mut data_s);
+    let mut real_s = real.clone();
+    let real_c = Utf8CStr::from_string(&mut real_s);
+    nix::mount::mount(
+        Some(cstr!("overlay")),
+        real_c,
+        Some(cstr!("overlay")),
+        overlay_partition_flags(&real),
+        Some(data_c),
+    )
+    .check_os_err("overlay_mount", Some(real_c), None)?;
+    Ok(())
+}
+
+fn try_overlay_mount(roots: &BTreeMap<String, FsNode>) -> bool {
+    let mut ks = OVERLAY_DISABLE.to_string();
+    if Utf8CStr::from_string(&mut ks).exists() {
+        info!("overlay: disabled via {OVERLAY_DISABLE}, falling back");
+        return false;
+    }
+    if !lkm::load_overlay_ko() {
+        warn!("overlay: kernel module unavailable, falling back to magic mount");
+        return false;
+    }
+
+    // Validate all partition roots up-front: any failure means we do not
+    // touch the mount table at all and fall back to Magic Mount.
+    for dir in roots.keys() {
+        if !overlay_check_partition(dir) {
+            return false;
+        }
+    }
+
+    let stage_name = overlay_random_name();
+    let Some(stage_root) = overlay_create_staging(&stage_name) else {
+        warn!("overlay: failed to create staging directory");
+        return false;
+    };
+
+    // Record the real f_type of every partition before they get overlaid
+    for dir in roots.keys() {
+        lkm::record_statfs(&format!("/{dir}"));
+    }
+
+    let mut mounted: Vec<String> = Vec::new();
+    let mut failed = false;
+    for (dir, node) in roots.iter() {
+        if overlay_mount_partition(dir, node, &stage_root).is_err() {
+            error!("overlay: mounting /{dir} failed");
+            failed = true;
+            break;
+        }
+        mounted.push(format!("/{dir}"));
+    }
+
+    if failed {
+        // Roll back every overlay we mounted, then the staging tmpfs itself
+        for t in &mounted {
+            let mut t = t.clone();
+            Utf8CStr::from_string(&mut t).unmount().log_ok();
+        }
+        let mut sr = stage_root.clone();
+        let sr_c = Utf8CStr::from_string(&mut sr);
+        sr_c.unmount().log_ok();
+        sr_c.remove_all().log_ok();
+        warn!("overlay: rolled back, falling back to magic mount");
+        return false;
+    }
+
+    // Spoof the overlaid partitions' f_type and hide all staging mount entries
+    for t in &mounted {
+        lkm::apply_statfs(t);
+    }
+    lkm::hide_marker(&stage_name);
+    lkm::set_staging(&stage_root);
+    info!("overlay: modules mounted via OverlayFS (staging: {stage_root})");
+    true
 }
 
 fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
@@ -921,14 +1254,18 @@ impl MagiskD {
         drop(paths);
         let mut paths = MountPaths::new(&mut buf1, &mut buf2);
 
-        for (dir, mut root) in roots {
-            // Step 4: Convert virtual filesystem tree into concrete operations
-            //
-            // Compare the virtual filesystem tree we constructed against the real filesystem
-            // structure on-device to generate a series of "operations".
-            // The "core" of the logic is to decide which directories need to be rebuilt in the
-            // tmpfs worker directory, and real sub-nodes need to be mirrored inside it.
+        // Step 4: Convert virtual filesystem tree into concrete operations
+        //
+        // The OverlayFS backend materializes the virtual tree into a randomly
+        // named tmpfs staging directory and mounts a single OverlayFS per
+        // read-only partition. The companion kernel module hides the staging
+        // mount entries and spoofs the partitions' statfs f_type. If any step
+        // fails, we fall back to the classic Magic Mount implementation.
 
+        if try_overlay_mount(&roots) {
+            return;
+        }
+        for (dir, mut root) in roots {
             let paths = paths.append(dir);
             root.commit(paths, true).log_ok();
         }
