@@ -348,10 +348,10 @@ fn avc_spoof_cli(action: &str) -> i32 {
     match action {
         "on" | "off" => {
             let enable = action == "on";
-            if let Err(e) = crate::kmod::set_avc_spoof(enable) {
-                eprintln!("avc-spoof: {e}");
-                return 1;
-            }
+            // Persist the boot setting first so the switch in the app can always
+            // be toggled. The runtime backend is applied immediately when
+            // available; otherwise the setting takes effect once a backend
+            // (avc_spoof.ko or KernelPatch-Next KPM) is loaded.
             let sql = format!(
                 "INSERT OR REPLACE INTO settings (key,value) VALUES('avc_spoof',{})",
                 enable as i32
@@ -360,7 +360,17 @@ fn avc_spoof_cli(action: &str) -> i32 {
                 eprintln!("avc-spoof: failed to save setting to magisk.db");
                 return 1;
             }
-            println!("avc-spoof: {}", if enable { "enabled" } else { "disabled" });
+            match crate::kmod::set_avc_spoof(enable) {
+                Ok(()) => {
+                    println!("avc-spoof: {}", if enable { "enabled" } else { "disabled" });
+                }
+                Err(e) if enable => {
+                    println!("avc-spoof: enabled for next boot ({e})");
+                }
+                Err(e) => {
+                    println!("avc-spoof: disabled for next boot ({e})");
+                }
+            }
             0
         }
         "status" => {

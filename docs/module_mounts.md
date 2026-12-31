@@ -16,9 +16,14 @@ Magisk，过去会在这些应用启动时把它们命名空间里的所有 Magi
 
 | 挂载类型 | 判据 | 对 DenyList 应用 |
 |---|---|---|
-| 模块内容挂载 | `root` 以 `/adb/modules` 开头（模块目录绑定挂载） | **保留** |
-| 模块目录 tmpfs 骨架 | `fs_type == "tmpfs"` 且 `root == target`（真实分区路径上的 tmpfs 骨架），目标目录不是运行时目录 | **保留** |
-| Magisk 运行时挂载 | 目标位于 `bin`、`xbin`、`sbin`、`lib`、`lib64` 等目录 | **卸载** |
+| 模块内容挂载 | `root` 以 `/adb/modules` 开头（模块目录绑定挂载），且目标不在运行时目录下 | **保留** |
+| 模块目录 tmpfs 骨架 | 源名为随机名的 tmpfs 视图（如 `root == target == /system/fonts`、`/system/etc`、`/product/overlay`），目标不是运行时目录 | **保留** |
+| Magisk 运行时挂载 | 目标位于 `/system/bin`、`/vendor/bin`、`/system/lib*`、`/vendor/lib*` 等运行时目录（含其子路径，例如 `su`/`magisk`/zygisk 库），以及 Magisk 自身 tmpfs 根目录 | **卸载** |
+
+> 对 ColorOS 字体模块等同时使用 `system/system_ext -> ../system_ext`（以及主题模块的
+> `system/product -> ../product`）符号链接的模块，`module.rs` 会解析这些分区链接并把
+> `system_ext`/`product` 子树正确收集到对应真实分区，挂载点同样属于「模块内容挂载」，
+> 因此在被排除的应用里仍会保留。
 
 也就是说，被排除的应用仍能看到主题、字体、overlay 等模块内容，同时 `su`、`magisk`、
 Zygisk 库这些属于 Magisk 本体的挂载会被卸载。

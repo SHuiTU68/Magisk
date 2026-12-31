@@ -282,6 +282,9 @@ impl FsNode {
                             let node = children
                                 .entry(name.to_string())
                                 .or_insert_with(FsNode::new_dir);
+                            if !matches!(node, FsNode::Directory { .. }) {
+                                *node = FsNode::new_dir();
+                            }
                             node.collect(resolved_paths)?;
                             resolved = true;
                         }

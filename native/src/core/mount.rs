@@ -226,7 +226,7 @@ pub fn find_preinit_device() -> String {
 }
 
 // Real read-only partition paths that modules can overlay. Magisk mirrors
-// directories it has to augment for by mount a tmpfs skeleton onto them.
+// directories it has to augment by mounting a tmpfs skeleton onto them.
 fn is_real_partition_path(target: &str) -> bool {
     const PARTITIONS: [&str; 4] = ["/system", "/vendor", "/product", "/system_ext"];
     PARTITIONS.iter().any(|p| {
@@ -238,13 +238,36 @@ fn is_under(path: &str, prefix: &str) -> bool {
     path == prefix || (path.starts_with(prefix) && path.as_bytes().get(prefix.len()) == Some(&b'/'))
 }
 
-// Identify every mount that Magisk itself created. The tmpfs device name and
-// internal directory are intentionally generic, so match on structure instead
-// of an obvious "magisk" string:
-//  - bind mounts of module content / the module mount point (root is inside
-//    /data/adb/modules)
+// Directories where Magisk injects its own runtime (su, magisk, resetprop,
+// zygisk libraries). Mounts at or below these paths must be removed for
+// denylisted apps.
+fn is_magisk_runtime_dir(target: &str) -> bool {
+    const RUNTIME_DIRS: [&str; 12] = [
+        "/system/bin",
+        "/system/xbin",
+        "/system/sbin",
+        "/system/lib",
+        "/system/lib64",
+        "/vendor/bin",
+        "/vendor/lib",
+        "/vendor/lib64",
+        "/product/bin",
+        "/product/lib",
+        "/product/lib64",
+        "/system_ext/bin",
+    ];
+    RUNTIME_DIRS.iter().any(|dir| is_under(target, dir))
+}
+
+// Identify every mount that Magisk itself created. The internal tmpfs source
+// names are randomized, so match on mount structure instead of a fixed
+// "magisk" string:
+//  - bind mounts of module content / the module mount point (root starts
+//    with /adb/modules)
 //  - anything mounted inside the Magisk tmpfs directory
-//  - tmpfs skeleton directories Magisk moved onto real partition paths
+//  - tmpfs views created by Magic Mount. The worker tmpfs uses a random
+//    source name and appears as several mount views whose root is the
+//    overlaid target path (e.g. root=/system/fonts, target=/system/fonts).
 fn is_magisk_mount(info: &MountInfo) -> bool {
     if info.root.starts_with("/adb/modules") {
         return true;
@@ -253,19 +276,15 @@ fn is_magisk_mount(info: &MountInfo) -> bool {
     if !tmp.is_empty() && is_under(&info.target, tmp) {
         return true;
     }
-    info.fs_type == "tmpfs"
-        && info.root == info.target
-        && info.root != "/"
-        && is_real_partition_path(&info.target)
-}
-
-// Directories where Magisk injects its own runtime (su, magisk, resetprop,
-// zygisk libraries). Their mounts must still be unmounted for denylisted apps.
-fn is_magisk_runtime_dir(target: &str) -> bool {
-    let dir = target.rsplit('/').next().unwrap_or(target);
-    matches!(dir, "bin" | "xbin" | "sbin" | "lib" | "lib64")
-        || target.starts_with("/vendor/bin")
-        || target.starts_with("/vendor/lib")
+    if info.fs_type == "tmpfs" {
+        if info.source != "tmpfs" && info.source != "none" {
+            return true;
+        }
+        if info.root == info.target && info.root != "/" && is_real_partition_path(&info.target) {
+            return true;
+        }
+    }
+    false
 }
 
 // Mount records that only carry module content (the files provided by

@@ -120,3 +120,14 @@ dmesg | grep avc
 - 编译产物 `tools/avc_spoof/avc_spoof.kpm` 会被编译进 Magisk 可执行文件，无需手动复制。
 - KPM hook 的是 `slow_avc_audit`，只改写审计输出中的 `ssid`/`tsid`，不改变 SELinux
   策略与访问检查结果；开启/关闭状态仍由 `magisk --avc-spoof on|off` 控制。
+
+
+## 开关持久化
+
+`magisk --avc-spoof on|off` 会先写入 `magisk.db` 的 `avc_spoof` 设置，再尝试立即应用：
+
+- 若 `avc_spoof.ko` 或 KernelPatch-Next KPM 后端已就绪，会立即启用/关闭；
+- 若后端暂未加载，开关仍会成功保存为「已启用」，并在下次启动加载后端（或手动加载）后自动生效。
+
+因此设置页的开关不会因为缺少内核模块而无法打开；页面会显示「未检测到后端」提示，但
+勾选状态与持久化设置保持一致。
