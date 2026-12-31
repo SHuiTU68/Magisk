@@ -18,7 +18,9 @@ env_check() {
     [ -f "$MAGISKBIN/magiskpolicy" ] || return 1
   fi
   if [ "$2" -ge 25210 ]; then
-    [ -b "$MAGISKTMP/.magisk/device/preinit" ] || [ -b "$MAGISKTMP/.magisk/block/preinit" ] || return 2
+    local INTL=$(get_intl_dir 2>/dev/null)
+    [ -z "$INTL" ] && INTL="$MAGISKTMP/.magisk"
+    [ -b "$INTL/device/preinit" ] || [ -b "$INTL/block/preinit" ] || return 2
   fi
   grep -xqF "MAGISK_VER='$1'" "$MAGISKBIN/util_functions.sh" || return 3
   grep -xqF "MAGISK_VER_CODE=$2" "$MAGISKBIN/util_functions.sh" || return 3
@@ -89,7 +91,9 @@ run_uninstaller() {
 
 # $1 = boot partition
 restore_imgs() {
-  local SHA1=$(grep_prop SHA1 $MAGISKTMP/.magisk/config)
+  local INTL=$(get_intl_dir 2>/dev/null)
+  [ -z "$INTL" ] && INTL="$MAGISKTMP/.magisk"
+  local SHA1=$(grep_prop SHA1 $INTL/config)
   local BACKUPDIR=/data/magisk_backup_$SHA1
   [ -d $BACKUPDIR ] || return 1
   [ -f $BACKUPDIR/boot.img.gz ] || return 1

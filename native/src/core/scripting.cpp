@@ -13,7 +13,7 @@ using namespace std;
 static const char *bbpath() {
     static string path;
     path = get_magisk_tmp();
-    path += "/" BBPATH "/busybox";
+    path += "/" + intl_path("busybox") + "/busybox";
     if (access(path.data(), X_OK) != 0) {
         path = DATABIN "/busybox";
     }

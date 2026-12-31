@@ -1,4 +1,4 @@
-use crate::consts::{MODULEMNT, MODULEROOT, MODULEUPGRADE, WORKERDIR};
+use crate::consts::{MODULEROOT, MODULEUPGRADE, intl_path};
 use crate::daemon::MagiskD;
 use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
 use crate::mount::setup_module_mount;
@@ -115,7 +115,7 @@ impl ModulePaths<'_> {
         module.append_path(MODULEROOT);
         module_mnt
             .append_path(get_magisk_tmp())
-            .append_path(MODULEMNT);
+            .append_path(intl_path("modules"));
         ModulePaths {
             real: PathTracker::from(real),
             module: PathTracker::from(module),
@@ -149,7 +149,7 @@ impl ModulePaths<'_> {
         self.module.path
     }
 
-    // Returns "$MAGISK_TMP/.magisk/modules/{module}/system/bin"
+    // Returns "$MAGISK_TMP/<random>/modules/{module}/system/bin"
     fn module_mnt(&self) -> &Utf8CStr {
         self.module_mnt.path
     }
@@ -164,7 +164,7 @@ struct MountPaths<'a> {
 impl MountPaths<'_> {
     fn new<'a>(real: &'a mut dyn Utf8CStrBuf, worker: &'a mut dyn Utf8CStrBuf) -> MountPaths<'a> {
         real.append_path("/");
-        worker.append_path(get_magisk_tmp()).append_path(WORKERDIR);
+        worker.append_path(get_magisk_tmp()).append_path(intl_path("worker"));
         MountPaths {
             real: PathTracker::from(real),
             worker: PathTracker::from(worker),
@@ -190,7 +190,7 @@ impl MountPaths<'_> {
         self.real.path
     }
 
-    // Returns "$MAGISK_TMP/.magisk/worker/system/bin"
+    // Returns "$MAGISK_TMP/<random>/worker/system/bin"
     fn worker(&self) -> &Utf8CStr {
         self.worker.path
     }

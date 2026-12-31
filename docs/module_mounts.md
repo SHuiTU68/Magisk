@@ -44,16 +44,28 @@ mount 表），这超出了 Magisk 自身的能力范围。
 进入后续流程：模块脚本执行顺序、以及多个模块提供同一文件时由哪个模块生效（**模块名排在
 前面的模块优先**）不再依赖文件系统的 readdir 顺序，重启后结果一致。
 
-### 2. 挂载特征去 magisk 化
+### 2. 挂载特征随机化
 
-挂载表里的明显 `magisk` 字样已去掉：
+挂载表里不再出现固定的 `magisk` 或 `.tmp` 名称，而是**每次开机随机生成**：
 
-| 之前 | 现在 |
-|---|---|
-| 主 tmpfs、worker tmpfs 的挂载源名 `magisk` | `tmpfs`（与系统普通 tmpfs 一致） |
-| 内部目录 `/.magisk`（出现在 mountinfo 的 root 字段） | `/.tmp` |
+- 内部目录名：`magiskinit` 的 `setup_tmp()` 从 `/dev/urandom` 生成 10 位小写字母数字串
+  （如 `/sbin/k3x9a2f7q1`），并以此作为 Magisk tmpfs 内的内部目录，`config`、`device`、
+  `worker`、`modules`、`rootdir`、`busybox`、`pts`、`selinux` 等全部位于其下。
+  因此 mountinfo 中所有 Magisk 挂载点路径（模块挂载、worker 骨架、root overlay 等）
+  每次都携带不同的随机前缀。
+- 挂载源名：`/data` 临时 tmpfs、`/magisk` 临时 tmpfs、worker tmpfs 的 `source` 字段
+  也使用随机 token，不再是固定的 `magisk` / `tmpfs`。
+- 发现方式：其他进程不再硬编码路径。`magiskinit` 进程内通过 `get_intlroot()` 拿到本次
+  开机生成的名称；`magiskd`、`su`、`magisk` CLI 等新进程通过 `get_magisk_tmp()` /
+  `get_intlroot()`（`native/src/core/utils.cpp`）扫描 `/debug_ramdisk`、`/sbin` 下
+  「包含 `config` 文件与 `device` 目录」的子目录来定位随机内部目录。
+- 脚本与 App（`scripts/util_functions.sh`、`scripts/app_functions.sh`、
+  `ShellInit.kt`）通过 `get_intl_dir()` / shell 遍历做同样的动态查找；`avd_setup.sh`
+  也会自行生成随机目录名。
+- DenyList 的 `revert_unmount()` 不再依赖 `source == "magisk"` 或固定目录名来识别 Magisk
+  挂载，而是按挂载结构判断（`root` 位于 `/adb/modules`、挂载点位于 Magisk tmpfs 目录下、
+  或 Magisk 在真实分区路径上创建的 tmpfs 骨架）。这属于纯用户态降低特征，不能让挂载痕迹
+  完全消失。
 
-DenyList 的 `revert_unmount()` 不再依赖 `source == "magisk"` 来识别 Magisk 挂载，而是按
-挂载结构判断（`root` 位于 `/data/adb/modules`、挂载点位于 Magisk tmpfs 目录下、或
-Magisk 在真实分区路径上创建的 tmpfs 骨架）。这属于纯用户态降低特征，不能让挂载痕迹
-完全消失。
+> 兼容性提示：依赖写死 `$MAGISKTMP/.magisk/...` 或 `$MAGISKTMP/.tmp/...` 的第三方模块
+> 脚本将无法再找到内部目录，需要改为读取 `magisk --path` 后按上述标记动态查找。

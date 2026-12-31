@@ -132,19 +132,23 @@ ln -s ./magisk $MAGISKTMP/su
 ln -s ./magisk $MAGISKTMP/resetprop
 ln -s ./magiskpolicy $MAGISKTMP/supolicy
 
-mkdir -p $MAGISKTMP/.magisk/device
-mkdir -p $MAGISKTMP/.magisk/worker
-mount_tmpfs $MAGISKTMP/.magisk/worker
-mount --make-private $MAGISKTMP/.magisk/worker
-touch $MAGISKTMP/.magisk/config
+# Use a random internal directory name, matching what magiskinit does on boot
+INTL=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-' | cut -c1-10)
+[ -z "$INTL" ] && INTL=$(date +%s%N | tail -c 10)
+MAGISKINTL=$MAGISKTMP/$INTL
+mkdir -p $MAGISKINTL/device
+mkdir -p $MAGISKINTL/worker
+mount_tmpfs $MAGISKINTL/worker
+mount --make-private $MAGISKINTL/worker
+touch $MAGISKINTL/config
 # Create a marker file to understand it is a live setup
-touch $MAGISKTMP/.magisk/live
+touch $MAGISKINTL/live
 
 export MAGISKTMP
 MAKEDEV=1 $MAGISKTMP/magisk --preinit-device 2>&1
 
 RULESCMD=""
-rule="$MAGISKTMP/.magisk/preinit/sepolicy.rule"
+rule="$MAGISKINTL/preinit/sepolicy.rule"
 [ -f "$rule" ] && RULESCMD="--apply $rule"
 
 # SELinux stuffs

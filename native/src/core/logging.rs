@@ -1,4 +1,4 @@
-use crate::consts::{LOG_PIPE, LOGFILE};
+use crate::consts::{LOGFILE, intl_path};
 use crate::ffi::get_magisk_tmp;
 use crate::logging::LogFile::{Actual, Buffer};
 use crate::new_daemon_thread;
@@ -160,7 +160,7 @@ pub fn zygisk_get_logd() -> i32 {
         android_logging();
         let path = cstr::buf::default()
             .join_path(get_magisk_tmp())
-            .join_path(LOG_PIPE);
+            .join_path(intl_path("device/log"));
         // Open as RW as sometimes it may block
         if let Ok(fd) = path.open(OFlag::O_RDWR | OFlag::O_CLOEXEC) {
             // Only re-enable zygisk logging if success
@@ -320,7 +320,7 @@ pub fn setup_logfile() {
 pub fn start_log_daemon() {
     let path = cstr::buf::default()
         .join_path(get_magisk_tmp())
-        .join_path(LOG_PIPE);
+        .join_path(intl_path("device/log"));
 
     extern "C" fn logfile_writer_thread(arg: usize) -> usize {
         let file = unsafe { File::from_raw_fd(arg as RawFd) };

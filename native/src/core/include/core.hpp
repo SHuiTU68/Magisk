@@ -29,6 +29,7 @@ struct ModuleInfo;
 
 // Utils
 const char *get_magisk_tmp();
+const char *get_intlroot();
 void unlock_blocks();
 bool check_key_combo();
 int fork_dont_care();
@@ -92,6 +93,7 @@ void exec_root_shell(int client, const std::array<int, 3> &stdio, int pid, SuReq
 
 // Rust bindings
 inline Utf8CStr get_magisk_tmp_rs() { return get_magisk_tmp(); }
+inline Utf8CStr get_intlroot_rs() { return get_intlroot(); }
 inline rust::String resolve_preinit_dir_rs(Utf8CStr base_dir) {
     return resolve_preinit_dir(base_dir.c_str());
 }

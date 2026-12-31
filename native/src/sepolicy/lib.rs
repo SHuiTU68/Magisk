@@ -6,6 +6,10 @@ use crate::ffi::SePolicy;
 #[path = "../include/consts.rs"]
 mod consts;
 
+pub(crate) fn get_intlroot_name() -> &'static str {
+    ""
+}
+
 #[cfg(not(feature = "no-main"))]
 mod cli;
 mod rules;

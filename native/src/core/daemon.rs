@@ -1,8 +1,6 @@
 use crate::bootstages::BootState;
 use crate::child::ChildMonitor;
-use crate::consts::{
-    MAGISK_FILE_CON, MAGISK_PROC_CON, MAIN_CONFIG, MAIN_SOCKET, ROOTMNT, ROOTOVL,
-};
+use crate::consts::{MAGISK_FILE_CON, MAGISK_PROC_CON, intl_path};
 use crate::db::Sqlite3;
 use crate::ffi::{
     ModuleInfo, RequestCode, RespondCode, denylist_handler, fork_dont_care, get_magisk_tmp,
@@ -312,7 +310,7 @@ fn daemon_entry() {
     let magisk_tmp = get_magisk_tmp();
     let mut tmp_path = cstr::buf::new::<64>()
         .join_path(magisk_tmp)
-        .join_path(MAIN_CONFIG);
+        .join_path(intl_path("config"));
     let mut is_recovery = false;
     if let Ok(main_config) = tmp_path.open(OFlag::O_RDONLY | OFlag::O_CLOEXEC) {
         BufReader::new(main_config).for_each_prop(|key, val| {
@@ -360,7 +358,7 @@ fn daemon_entry() {
     }
 
     // Cleanup pre-init mounts
-    tmp_path.append_path(ROOTMNT);
+    tmp_path.append_path(intl_path("rootdir/.mount_list"));
     if let Ok(mount_list) = tmp_path.open(OFlag::O_RDONLY | OFlag::O_CLOEXEC) {
         BufReader::new(mount_list).for_each_line(|line| {
             line.truncate(line.trim_end().len());
@@ -378,7 +376,7 @@ fn daemon_entry() {
     }
 
     // Remove all pre-init overlay files to free-up memory
-    tmp_path.append_path(ROOTOVL);
+    tmp_path.append_path(intl_path("rootdir"));
     tmp_path.remove_all().ok();
     tmp_path.truncate(magisk_tmp.len());
 
@@ -401,7 +399,7 @@ fn daemon_entry() {
 
     let sock_path = cstr::buf::new::<64>()
         .join_path(get_magisk_tmp())
-        .join_path(MAIN_SOCKET);
+        .join_path(intl_path("device/socket"));
     sock_path.remove().ok();
 
     let Ok(sock) = UnixListener::bind(&sock_path).log() else {
@@ -425,7 +423,7 @@ fn daemon_entry() {
 pub fn connect_daemon(code: RequestCode, create: bool) -> LoggedResult<UnixStream> {
     let sock_path = cstr::buf::new::<64>()
         .join_path(get_magisk_tmp())
-        .join_path(MAIN_SOCKET);
+        .join_path(intl_path("device/socket"));
 
     fn send_request(code: RequestCode, mut socket: UnixStream) -> LoggedResult<UnixStream> {
         socket.write_pod(&code.repr).log_ok();

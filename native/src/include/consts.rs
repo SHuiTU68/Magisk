@@ -17,19 +17,20 @@ pub const DATABIN: &str = concatcp!(SECURE_DIR, "/magisk");
 pub const MAGISKDB: &str = concatcp!(SECURE_DIR, "/magisk.db");
 
 // tmpfs paths
-pub const INTERNAL_DIR: &str = ".tmp";
-pub const MAIN_CONFIG: &str = concatcp!(INTERNAL_DIR, "/config");
-pub const PREINITMIRR: &str = concatcp!(INTERNAL_DIR, "/preinit");
-pub const MODULEMNT: &str = concatcp!(INTERNAL_DIR, "/modules");
-pub const WORKERDIR: &str = concatcp!(INTERNAL_DIR, "/worker");
-pub const BBPATH: &str = concatcp!(INTERNAL_DIR, "/busybox");
-pub const DEVICEDIR: &str = concatcp!(INTERNAL_DIR, "/device");
-pub const MAIN_SOCKET: &str = concatcp!(DEVICEDIR, "/socket");
-pub const PREINITDEV: &str = concatcp!(DEVICEDIR, "/preinit");
-pub const LOG_PIPE: &str = concatcp!(DEVICEDIR, "/log");
-pub const ROOTOVL: &str = concatcp!(INTERNAL_DIR, "/rootdir");
-pub const ROOTMNT: &str = concatcp!(ROOTOVL, "/.mount_list");
-pub const SELINUXMOCK: &str = concatcp!(INTERNAL_DIR, "/selinux");
+// The internal directory inside the Magisk tmpfs has a random name generated
+// on every boot. magiskinit creates it and every process discovers it at
+// runtime, so no fixed path can be used to fingerprint Magisk.
+pub fn intlroot() -> &'static str {
+    use std::sync::OnceLock;
+    static INTLROOT: OnceLock<String> = OnceLock::new();
+    INTLROOT
+        .get_or_init(|| crate::get_intlroot_name().to_owned())
+        .as_str()
+}
+
+pub fn intl_path(sub: &str) -> String {
+    format!("{}/{}", intlroot(), sub)
+}
 
 // Unconstrained domain the daemon and root processes run in
 pub const SEPOL_PROC_DOMAIN: &str = "magisk";

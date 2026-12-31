@@ -34,6 +34,10 @@ mod bootstages;
 mod child;
 #[path = "../include/consts.rs"]
 mod consts;
+
+pub(crate) fn get_intlroot_name() -> &'static str {
+    crate::ffi::get_intlroot().as_str()
+}
 mod daemon;
 mod db;
 #[allow(dead_code)]
@@ -153,6 +157,8 @@ pub mod ffi {
 
         #[cxx_name = "get_magisk_tmp_rs"]
         fn get_magisk_tmp() -> Utf8CStrRef<'static>;
+        #[cxx_name = "get_intlroot_rs"]
+        fn get_intlroot() -> Utf8CStrRef<'static>;
         #[cxx_name = "resolve_preinit_dir_rs"]
         fn resolve_preinit_dir(base_dir: Utf8CStrRef) -> String;
         fn check_key_combo() -> bool;

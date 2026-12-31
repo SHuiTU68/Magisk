@@ -50,10 +50,9 @@ static bool patch_rc_scripts(const char *src_path, const char *tmp_path, bool wr
     auto dest_dir = writable ? [&] {
         return xopen_dir(src_path);
     }() : [&] {
-        char buf[PATH_MAX] = {};
-        ssprintf(buf, sizeof(buf), ROOTOVL "%s", src_path);
-        xmkdirs(buf, 0755);
-        return xopen_dir(buf);
+        string buf = intl_path("rootdir") + src_path;
+        xmkdirs(buf.data(), 0755);
+        return xopen_dir(buf.data());
     }();
     if (!dest_dir) return false;
     int dest_fd = dirfd(dest_dir.get());
@@ -147,21 +146,24 @@ void MagiskInit::patch_fissiond(const char *tmp_path) noexcept {
             LOGD("Patch @ %08zX [ro.build.system.fission_single_os] -> "
                  "[ro.build.system.xxxxxxxxxxxxxxxxx]\n", off);
         }
-        mkdirs(ROOTOVL "/system/bin", 0755);
-        if (auto target_fissiond = xopen_file(ROOTOVL "/system/bin/fissiond", "we")) {
+        auto rootdir = intl_path("rootdir/system/bin");
+        mkdirs(rootdir.data(), 0755);
+        auto fissiond_path = rootdir + "/fissiond";
+        if (auto target_fissiond = xopen_file(fissiond_path.data(), "we")) {
             fwrite(fissiond.data(), 1, fissiond.size(), target_fissiond.get());
-            clone_attr("/system/bin/fissiond", ROOTOVL "/system/bin/fissiond");
+            clone_attr("/system/bin/fissiond", fissiond_path.data());
         }
     }
     LOGD("hijack isolated\n");
     auto hijack = xopen_file("/sys/devices/system/cpu/isolated", "re");
-    mkfifo(INTLROOT "/isolated", 0777);
-    xmount(INTLROOT "/isolated", "/sys/devices/system/cpu/isolated", nullptr, MS_BIND, nullptr);
+    auto isolated = intl_path("isolated");
+    mkfifo(isolated.data(), 0777);
+    xmount(isolated.data(), "/sys/devices/system/cpu/isolated", nullptr, MS_BIND, nullptr);
     if (!xfork()) {
-        auto dest = xopen_file(INTLROOT "/isolated", "we");
+        auto dest = xopen_file(isolated.data(), "we");
         LOGD("hijacked isolated\n");
         xumount2("/sys/devices/system/cpu/isolated", MNT_DETACH);
-        unlink(INTLROOT "/isolated");
+        unlink(isolated.data());
         string content = full_read(fileno(hijack.get()));
         {
             string target = "/dev/cells/cell2"s + tmp_path;
@@ -270,17 +272,20 @@ void MagiskInit::patch_ro_root() noexcept {
 
     if (tmp_dir == "/sbin") {
         // Recreate original sbin structure
-        xmkdir(MIRRDIR, 0755);
-        xmount("/", MIRRDIR, nullptr, MS_BIND, nullptr);
-        recreate_sbin(MIRRDIR "/sbin", true);
-        xumount2(MIRRDIR, MNT_DETACH);
+        auto mirror = intl_path("mirror");
+        xmkdir(mirror.data(), 0755);
+        xmount("/", mirror.data(), nullptr, MS_BIND, nullptr);
+        auto mirror_sbin = mirror + "/sbin";
+        recreate_sbin(mirror_sbin.data(), true);
+        xumount2(mirror.data(), MNT_DETACH);
     } else {
         // Restore debug_ramdisk
         xmount("/data/debug_ramdisk", "/debug_ramdisk", nullptr, MS_MOVE, nullptr);
         rmdir("/data/debug_ramdisk");
     }
 
-    xrename("overlay.d", ROOTOVL);
+    auto rootovl = intl_path("rootdir");
+    xrename("overlay.d", rootovl.data());
 
     extern bool avd_hack;
     // Handle avd hack
@@ -291,17 +296,19 @@ void MagiskInit::patch_ro_root() noexcept {
         for (size_t off : init.patch("android,fstab", "xxx")) {
             LOGD("Patch @ %08zX [android,fstab] -> [xxx]\n", off);
         }
-        int dest = xopen(ROOTOVL "/init", O_CREAT | O_WRONLY | O_CLOEXEC, 0);
+        auto rootovl_init = rootovl + "/init";
+        int dest = xopen(rootovl_init.data(), O_CREAT | O_WRONLY | O_CLOEXEC, 0);
         xwrite(dest, init.data(), init.size());
         fclone_attr(src, dest);
         close(src);
         close(dest);
     }
 
-    load_overlay_rc(ROOTOVL);
-    if (access(ROOTOVL "/sbin", F_OK) == 0) {
+    load_overlay_rc(rootovl.data());
+    auto rootovl_sbin = rootovl + "/sbin";
+    if (access(rootovl_sbin.data(), F_OK) == 0) {
         // Move files in overlay.d/sbin into tmp_dir
-        mv_path(ROOTOVL "/sbin", ".");
+        mv_path(rootovl_sbin.data(), ".");
     }
 
     // Patch init.rc
@@ -349,7 +356,7 @@ void MagiskInit::patch_rw_root() noexcept {
         patch_fissiond("/sbin");
 
     xmkdir(PRE_TMPSRC, 0);
-    xmount("tmpfs", PRE_TMPSRC, "tmpfs", 0, "mode=755");
+    xmount(random_name(12).data(), PRE_TMPSRC, "tmpfs", 0, "mode=755");
     xmkdir(PRE_TMPDIR, 0);
     setup_tmp(PRE_TMPDIR);
     chdir(PRE_TMPDIR);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #define JAVA_PACKAGE_NAME "com.topjohnwu.magisk"
 #define APP_DATA_DIR    "/data/user_de"
 #define SECURE_DIR      "/data/adb"
@@ -8,17 +10,20 @@
 #define MAGISKDB        SECURE_DIR "/magisk.db"
 
 // tmpfs paths
-#define INTLROOT      ".tmp"
-#define MIRRDIR       INTLROOT "/mirror"
-#define PREINITMIRR   INTLROOT "/preinit"
-#define DEVICEDIR     INTLROOT "/device"
-#define PREINITDEV    DEVICEDIR "/preinit"
-#define WORKERDIR     INTLROOT "/worker"
-#define BBPATH        INTLROOT "/busybox"
-#define ROOTOVL       INTLROOT "/rootdir"
-#define SHELLPTS      INTLROOT "/pts"
-#define MAIN_CONFIG   INTLROOT "/config"
-#define MAIN_SOCKET   DEVICEDIR "/socket"
+// The internal directory inside the Magisk tmpfs is named with a random token
+// generated on every boot, so no fixed path can be used to fingerprint Magisk.
+// magiskinit creates the directory and exposes its name through get_intlroot();
+// every other process discovers it dynamically from the tmpfs contents.
+const char *get_intlroot();
+inline std::string intl_path(const char *sub = "") {
+    std::string path = get_intlroot();
+    if (sub && *sub) {
+        if (!path.empty())
+            path += '/';
+        path += sub;
+    }
+    return path;
+}
 
 constexpr const char *applet_names[] = { "su", "resetprop", nullptr };
 

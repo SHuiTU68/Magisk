@@ -58,11 +58,26 @@ grep_get_prop() {
   fi
 }
 
+# The internal directory inside the Magisk tmpfs has a random name per boot.
+# Locate it by its marker layout, with fallbacks for legacy fixed names.
+get_intl_dir() {
+  [ -z "$MAGISKTMP" ] && return 0
+  local d
+  for d in "$MAGISKTMP"/* "$MAGISKTMP"/.magisk "$MAGISKTMP"/.tmp; do
+    if [ -f "$d/config" ] && [ -d "$d/device" ]; then
+      echo "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
 getvar() {
   local VARNAME=$1
   local VALUE
+  local INTL=$(get_intl_dir)
   local PROPPATH='/data/.magisk /cache/.magisk'
-  [ ! -z $MAGISKTMP ] && PROPPATH="$MAGISKTMP/.magisk/config $PROPPATH"
+  [ -n "$INTL" ] && PROPPATH="$INTL/config $PROPPATH"
   VALUE=$(grep_prop $VARNAME $PROPPATH)
   [ ! -z $VALUE ] && eval $VARNAME=\$VALUE
 }
@@ -567,7 +582,9 @@ run_migrations() {
 }
 
 copy_preinit_files() {
-  local PREINITDIR=$MAGISKTMP/.magisk/preinit
+  local INTL=$(get_intl_dir)
+  [ -z "$INTL" ] && INTL="$MAGISKTMP/.magisk"
+  local PREINITDIR=$INTL/preinit
   if [ ! -d $PREINITDIR ]; then
     ui_print "- Unable to find preinit dir"
     return 1

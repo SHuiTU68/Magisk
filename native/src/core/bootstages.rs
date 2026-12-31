@@ -1,4 +1,4 @@
-use crate::consts::{APP_DATA_DIR, APP_PACKAGE_NAME, BBPATH, DATABIN, MODULEROOT, SECURE_DIR};
+use crate::consts::{APP_DATA_DIR, APP_PACKAGE_NAME, DATABIN, MODULEROOT, SECURE_DIR, intl_path};
 use crate::daemon::MagiskD;
 use crate::db::MultiuserMode;
 use crate::ffi::{
@@ -78,7 +78,7 @@ impl MagiskD {
             return false;
         }
 
-        let tmp_bb = buf.append_path(get_magisk_tmp()).append_path(BBPATH);
+        let tmp_bb = buf.append_path(get_magisk_tmp()).append_path(intl_path("busybox"));
         tmp_bb.mkdirs(0o755).ok();
         tmp_bb.append_path("busybox");
         busybox.copy_to(tmp_bb).ok();

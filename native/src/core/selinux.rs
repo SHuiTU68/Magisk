@@ -1,4 +1,4 @@
-use crate::consts::{DATABIN, LOG_PIPE, MAGISK_LOG_CON, MAGISKDB, MODULEROOT, SECURE_DIR};
+use crate::consts::{DATABIN, MAGISK_LOG_CON, MAGISKDB, MODULEROOT, SECURE_DIR, intl_path};
 use crate::ffi::get_magisk_tmp;
 use base::{
     Directory, FsPathBuilder, LoggedResult, ResultExt, Utf8CStr, Utf8CStrBuf, WalkResult, cstr,
@@ -91,7 +91,7 @@ pub(crate) fn restore_tmpcon() -> LoggedResult<()> {
     })?;
 
     let mut path = cstr::buf::default();
-    path.append_path(tmp).append_path(LOG_PIPE);
+    path.append_path(tmp).append_path(intl_path("device/log"));
     path.set_secontext(cstr!(MAGISK_LOG_CON))?;
 
     Ok(())

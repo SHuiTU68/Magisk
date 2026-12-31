@@ -18,8 +18,14 @@ using kv_pairs = std::vector<std::pair<std::string, std::string>>;
 
 int magisk_proxy_main(int, char *argv[]);
 Utf8CStr backup_init();
+const char *get_intlroot();
+std::string random_name(size_t len);
 
 // Expose some constants to Rust
+
+static inline Utf8CStr get_intlroot_rs() {
+    return get_intlroot();
+};
 
 static inline Utf8CStr split_plat_cil() {
     return SPLIT_PLAT_CIL;

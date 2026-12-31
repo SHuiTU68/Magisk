@@ -51,9 +51,13 @@ open class ShellInit : Shell.Initializer() {
                 val resolved = if (Info.noDataExec) {
                     // Copy it out of /data to workaround Samsung bullshit
                     shell.newJob().add(
-                        "if [ -x \$MAGISKTMP/.magisk/busybox/busybox ]; then",
-                        "  cp -af $localBB \$MAGISKTMP/.magisk/busybox/busybox",
-                        "  echo \$MAGISKTMP/.magisk/busybox/busybox",
+                        "INTL=\"\"",
+                        "for d in \$MAGISKTMP/* \$MAGISKTMP/.magisk \$MAGISKTMP/.tmp; do",
+                        "  if [ -f \"\$d/config\" ] && [ -d \"\$d/device\" ]; then INTL=\"\$d\"; break; fi",
+                        "done",
+                        "if [ -x \"\$INTL/busybox/busybox\" ]; then",
+                        "  cp -af $localBB \"\$INTL/busybox/busybox\"",
+                        "  echo \"\$INTL/busybox/busybox\"",
                         "else",
                         "  cp -af $localBB /dev/busybox",
                         "  echo /dev/busybox",

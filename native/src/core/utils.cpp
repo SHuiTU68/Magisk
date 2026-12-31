@@ -34,18 +34,50 @@ void write_string(int fd, string_view str) {
     xwrite(fd, str.data(), str.size());
 }
 
+// The internal directory name inside the Magisk tmpfs is random per boot.
+// Locate it by looking for the marker layout (config file + device dir) that
+// magiskinit always creates, so nothing depends on a fixed directory name.
+static bool find_intlroot(const char *base, std::string &name) {
+    auto dir = xopen_dir(base);
+    if (!dir)
+        return false;
+    for (dirent *entry = readdir(dir.get()); entry; entry = readdir(dir.get())) {
+        if (entry->d_name[0] == '.' &&
+            (entry->d_name[1] == '\0' || (entry->d_name[1] == '.' && entry->d_name[2] == '\0')))
+            continue;
+        char path[PATH_MAX];
+        struct stat st;
+        ssprintf(path, sizeof(path), "%s/%s/config", base, entry->d_name);
+        if (stat(path, &st) != 0 || !S_ISREG(st.st_mode))
+            continue;
+        ssprintf(path, sizeof(path), "%s/%s/device", base, entry->d_name);
+        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode))
+            continue;
+        name = entry->d_name;
+        return true;
+    }
+    return false;
+}
+
+static const char *magisk_tmp_path = nullptr;
+static std::string magisk_intlroot;
+
 const char *get_magisk_tmp() {
-    static const char *path = nullptr;
-    if (path == nullptr) {
-        if (access("/debug_ramdisk/" INTLROOT, F_OK) == 0) {
-            path = "/debug_ramdisk";
-        } else if (access("/sbin/" INTLROOT, F_OK) == 0) {
-            path = "/sbin";
+    if (magisk_tmp_path == nullptr) {
+        if (find_intlroot("/debug_ramdisk", magisk_intlroot)) {
+            magisk_tmp_path = "/debug_ramdisk";
+        } else if (find_intlroot("/sbin", magisk_intlroot)) {
+            magisk_tmp_path = "/sbin";
         } else {
-            path = "";
+            magisk_tmp_path = "";
         }
     }
-    return path;
+    return magisk_tmp_path;
+}
+
+const char *get_intlroot() {
+    get_magisk_tmp();
+    return magisk_intlroot.c_str();
 }
 
 void unlock_blocks() {

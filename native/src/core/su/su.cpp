@@ -370,7 +370,7 @@ void exec_root_shell(int client, const std::array<int, 3> &stdio, int pid, SuReq
     if (infd < 0 || outfd < 0 || errfd < 0) {
         string pts;
         string ptmx;
-        auto magiskpts = get_magisk_tmp() + "/"s SHELLPTS;
+        auto magiskpts = get_magisk_tmp() + "/"s + intl_path("pts");
         if (access(magiskpts.data(), F_OK)) {
             pts = "/dev/pts";
             ptmx = "/dev/ptmx";

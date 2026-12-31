@@ -1,4 +1,4 @@
-use crate::consts::{ROOTMNT, ROOTOVL};
+use crate::consts::intl_path;
 use crate::ffi::MagiskInit;
 use base::nix::fcntl::OFlag;
 use base::{
@@ -90,9 +90,13 @@ impl MagiskInit {
 
     pub(crate) fn mount_overlay(&mut self, dest: &Utf8CStr) {
         let mut mount_list = String::new();
-        self.mount_impl(cstr!(ROOTOVL), dest, &mut mount_list)
+        let mut rootovl = intl_path("rootdir");
+        self.mount_impl(Utf8CStr::from_string(&mut rootovl), dest, &mut mount_list)
             .log_ok();
-        if let Ok(mut fd) = cstr!(ROOTMNT).create(OFlag::O_CREAT | OFlag::O_WRONLY, 0) {
+        let mut mount_list_path = intl_path("rootdir/.mount_list");
+        if let Ok(mut fd) = Utf8CStr::from_string(&mut mount_list_path)
+            .create(OFlag::O_CREAT | OFlag::O_WRONLY, 0)
+        {
             fd.write(mount_list.as_bytes()).log_ok();
         }
     }

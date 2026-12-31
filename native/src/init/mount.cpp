@@ -1,4 +1,6 @@
 #include <set>
+#include <ctime>
+#include <cstdint>
 #include <sys/mount.h>
 #include <sys/sysmacros.h>
 #include <libgen.h>
@@ -9,6 +11,44 @@
 #include "init.hpp"
 
 using namespace std;
+
+static string g_intlroot;
+string random_name(size_t len);
+
+const char *get_intlroot() {
+    if (g_intlroot.empty())
+        g_intlroot = random_name(10);
+    return g_intlroot.c_str();
+}
+
+// Generate a random lowercase alphanumeric token from /dev/urandom.
+string random_name(size_t len) {
+    static constexpr char charset[] = "abcdefghijklmnopqrstuvwxyz0123456789";
+    unsigned char buf[32];
+    if (len == 0 || len > sizeof(buf))
+        len = 10;
+    bool ok = false;
+    int fd = xopen("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd >= 0) {
+        ok = xxread(fd, buf, len) == static_cast<int>(len);
+        close(fd);
+    }
+    if (!ok) {
+        timespec ts{};
+        clock_gettime(CLOCK_REALTIME, &ts);
+        uint64_t seed = uint64_t(ts.tv_sec) * 1000000000ULL + uint64_t(ts.tv_nsec) ^
+                        (uint64_t(getpid()) << 32);
+        for (size_t i = 0; i < len; ++i) {
+            seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+            buf[i] = static_cast<unsigned char>(seed >> 33);
+        }
+    }
+    string out;
+    out.reserve(len);
+    for (size_t i = 0; i < len; ++i)
+        out += charset[buf[i] % (sizeof(charset) - 1)];
+    return out;
+}
 
 struct devinfo {
     int major;
@@ -103,32 +143,35 @@ void MagiskInit::mount_preinit_dir() noexcept {
         LOGE("Cannot find preinit %s, abort!\n", preinit_dev.c_str());
         return;
     }
-    xmknod(PREINITDEV, S_IFBLK | 0600, dev);
-    xmkdir(MIRRDIR, 0);
+    xmknod(intl_path("device/preinit").data(), S_IFBLK | 0600, dev);
+    auto mirror = intl_path("mirror");
+    xmkdir(mirror.data(), 0);
     bool mounted = false;
     // First, find if it is already mounted
     std::string mnt_point;
     if (rust::is_device_mounted(dev, mnt_point)) {
         // Already mounted, just bind mount
-        xmount(mnt_point.data(), MIRRDIR, nullptr, MS_BIND, nullptr);
+        xmount(mnt_point.data(), mirror.data(), nullptr, MS_BIND, nullptr);
         mounted = true;
     }
 
     // Since we are mounting the block device directly, make sure to ONLY mount the partitions
     // as read-only, or else the kernel might crash due to crappy drivers.
-    // After the device boots up, magiskd will properly symlink the correct path at PREINITMIRR as writable.
-    if (mounted || mount(PREINITDEV, MIRRDIR, "ext4", MS_RDONLY, nullptr) == 0 ||
-        mount(PREINITDEV, MIRRDIR, "f2fs", MS_RDONLY, nullptr) == 0) {
-        string preinit_dir = resolve_preinit_dir(MIRRDIR);
+    // After the device boots up, magiskd will properly symlink the correct path at
+    // the preinit mirror as writable.
+    if (mounted || mount(intl_path("device/preinit").data(), mirror.data(), "ext4", MS_RDONLY, nullptr) == 0 ||
+        mount(intl_path("device/preinit").data(), mirror.data(), "f2fs", MS_RDONLY, nullptr) == 0) {
+        string preinit_dir = resolve_preinit_dir(mirror.data());
         // Create bind mount
-        xmkdirs(PREINITMIRR, 0);
+        auto preinit_mirr = intl_path("preinit");
+        xmkdirs(preinit_mirr.data(), 0);
         if (access(preinit_dir.data(), F_OK)) {
             LOGW("empty preinit: %s\n", preinit_dir.data());
         } else {
             LOGD("preinit: %s\n", preinit_dir.data());
-            xmount(preinit_dir.data(), PREINITMIRR, nullptr, MS_BIND, nullptr);
+            xmount(preinit_dir.data(), preinit_mirr.data(), nullptr, MS_BIND, nullptr);
         }
-        xumount2(MIRRDIR, MNT_DETACH);
+        xumount2(mirror.data(), MNT_DETACH);
     } else {
         PLOGE("Mount preinit %s", preinit_dev.c_str());
         // Do NOT delete the block device. Even though we cannot mount it here,
@@ -207,13 +250,14 @@ void MagiskInit::setup_tmp(const char *path) noexcept {
     LOGD("Setup Magisk tmp at %s\n", path);
     chdir("/data");
 
-    xmkdir(INTLROOT, 0711);
-    xmkdir(DEVICEDIR, 0711);
-    xmkdir(WORKERDIR, 0);
+    // A fresh random internal directory name is generated on every boot
+    xmkdir(get_intlroot(), 0711);
+    xmkdir(intl_path("device").data(), 0711);
+    xmkdir(intl_path("worker").data(), 0);
 
     mount_preinit_dir();
 
-    cp_afc(".backup/.magisk", MAIN_CONFIG);
+    cp_afc(".backup/.magisk", intl_path("config").data());
     rm_rf(".backup");
 
     // Create applet symlinks
@@ -225,17 +269,19 @@ void MagiskInit::setup_tmp(const char *path) noexcept {
 
     chdir(path);
 
-    // Prepare worker
-    xmount("tmpfs", WORKERDIR, "tmpfs", 0, "mode=755");
+    // Prepare worker; use a random source name as well
+    xmount(random_name(12).data(), intl_path("worker").data(), "tmpfs", 0, "mode=755");
 
     // Use isolated devpts if kernel support
     if (access("/dev/pts/ptmx", F_OK) == 0) {
-        xmkdirs(SHELLPTS, 0755);
-        xmount("devpts", SHELLPTS, "devpts", MS_NOSUID | MS_NOEXEC, "newinstance");
-        xmount(nullptr, SHELLPTS, nullptr, MS_PRIVATE, nullptr);
-        if (access(SHELLPTS "/ptmx", F_OK)) {
-            umount2(SHELLPTS, MNT_DETACH);
-            rmdir(SHELLPTS);
+        auto pts = intl_path("pts");
+        xmkdirs(pts.data(), 0755);
+        xmount("devpts", pts.data(), "devpts", MS_NOSUID | MS_NOEXEC, "newinstance");
+        xmount(nullptr, pts.data(), nullptr, MS_PRIVATE, nullptr);
+        auto ptmx = pts + "/ptmx";
+        if (access(ptmx.data(), F_OK)) {
+            umount2(pts.data(), MNT_DETACH);
+            rmdir(pts.data());
         }
     }
 

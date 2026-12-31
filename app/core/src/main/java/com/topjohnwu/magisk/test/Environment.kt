@@ -40,8 +40,10 @@ class Environment : TestCommon {
 
         // Whether we're running with live setup (patches through avd_setup.sh)
         fun isLiveSetup(): Boolean {
-            val liveMarker = ShellUtils.fastCmd("echo \$MAGISKTMP/.magisk/live")
-            return RootUtils.fs.getFile(liveMarker).exists()
+            val liveMarker = ShellUtils.fastCmd(
+                "for d in \$MAGISKTMP/*; do [ -f \"\$d/live\" ] && echo \"\$d/live\" && break; done"
+            )
+            return liveMarker.isNotEmpty() && RootUtils.fs.getFile(liveMarker).exists()
         }
 
         // The kernel running on emulators < API 26 does not play well with

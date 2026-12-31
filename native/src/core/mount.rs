@@ -1,4 +1,4 @@
-use crate::consts::{MODULEMNT, MODULEROOT, PREINITDEV, PREINITMIRR, WORKERDIR};
+use crate::consts::{MODULEROOT, intl_path};
 use crate::ffi::{get_magisk_tmp, resolve_preinit_dir, switch_mnt_ns};
 use crate::resetprop::get_prop;
 use base::{
@@ -23,7 +23,7 @@ pub fn setup_preinit_dir() {
     // Mount preinit directory
     let dev_path = cstr::buf::new::<64>()
         .join_path(magisk_tmp)
-        .join_path(PREINITDEV);
+        .join_path(intl_path("device/preinit"));
     if let Ok(attr) = dev_path.get_attr()
         && attr.st.st_mode & libc::S_IFMT as c_uint == libc::S_IFBLK.as_()
     {
@@ -35,7 +35,7 @@ pub fn setup_preinit_dir() {
         let preinit_dev = attr.st.st_rdev;
         let mnt_path = cstr::buf::default()
             .join_path(magisk_tmp)
-            .join_path(PREINITMIRR);
+            .join_path(intl_path("preinit"));
         for info in parse_mount_info("self") {
             if info.root == "/" && info.device == preinit_dev {
                 if !info.fs_option.split(',').any(|s| s == "rw") {
@@ -68,7 +68,7 @@ pub fn setup_module_mount() {
     // Bind remount module root to clear nosuid
     let module_mnt = cstr::buf::default()
         .join_path(get_magisk_tmp())
-        .join_path(MODULEMNT);
+        .join_path(intl_path("modules"));
     let _ = || -> LoggedResult<()> {
         module_mnt.mkdir(0o755)?;
         cstr!(MODULEROOT).bind_mount_to(&module_mnt, false)?;
@@ -82,11 +82,11 @@ pub fn clean_mounts() {
 
     let mut buf = cstr::buf::default();
 
-    let module_mnt = buf.append_path(magisk_tmp).append_path(MODULEMNT);
+    let module_mnt = buf.append_path(magisk_tmp).append_path(intl_path("modules"));
     module_mnt.unmount().log_ok();
     buf.clear();
 
-    let worker_dir = buf.append_path(magisk_tmp).append_path(WORKERDIR);
+    let worker_dir = buf.append_path(magisk_tmp).append_path(intl_path("worker"));
     let _ = || -> LoggedResult<()> {
         worker_dir.set_mount_private(true)?;
         worker_dir.unmount()?;
@@ -195,7 +195,7 @@ pub fn find_preinit_device() -> String {
         && !tmp.is_empty()
     {
         let mut buf = cstr::buf::default();
-        let mirror_dir = buf.append_path(&tmp).append_path(PREINITMIRR);
+        let mirror_dir = buf.append_path(&tmp).append_path(intl_path("preinit"));
         let preinit_dir = Utf8CStr::from_string(&mut preinit_dir);
         let _ = || -> LoggedResult<()> {
             preinit_dir.mkdirs(0o700)?;
@@ -207,7 +207,7 @@ pub fn find_preinit_device() -> String {
         }();
         if std::env::var_os("MAKEDEV").is_some() {
             buf.clear();
-            let dev_path = buf.append_path(&tmp).append_path(PREINITDEV);
+            let dev_path = buf.append_path(&tmp).append_path(intl_path("device/preinit"));
             mknod(
                 dev_path.as_utf8_cstr(),
                 SFlag::S_IFBLK,

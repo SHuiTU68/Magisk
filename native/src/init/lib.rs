@@ -8,6 +8,10 @@ use rootdir::{OverlayAttr, inject_magisk_rc};
 
 #[path = "../include/consts.rs"]
 mod consts;
+
+pub(crate) fn get_intlroot_name() -> &'static str {
+    crate::ffi::get_intlroot().as_str()
+}
 mod getinfo;
 mod init;
 mod logging;
@@ -54,6 +58,8 @@ pub mod ffi {
 
         unsafe fn magisk_proxy_main(argc: i32, argv: *mut *mut c_char) -> i32;
         fn backup_init() -> Utf8CStrRef<'static>;
+        #[cxx_name = "get_intlroot_rs"]
+        fn get_intlroot() -> Utf8CStrRef<'static>;
 
         // Constants
         fn split_plat_cil() -> Utf8CStrRef<'static>;

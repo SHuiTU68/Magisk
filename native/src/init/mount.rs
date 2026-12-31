@@ -65,6 +65,34 @@ pub(crate) fn is_device_mounted(dev: u64, target: Pin<&mut CxxString>) -> bool {
 
 const RAMFS_MAGIC: u32 = 0x858458f6;
 
+fn random_token(len: usize) -> String {
+    use std::io::Read;
+    const CHARSET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut buf = vec![0u8; len];
+    let mut ok = false;
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        ok = f.read_exact(&mut buf).is_ok();
+    }
+    if !ok {
+        let mut seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0xdead_beef)
+            ^ ((std::process::id() as u64) << 32);
+        for b in buf.iter_mut() {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            *b = (seed >> 33) as u8;
+        }
+    }
+    let mut out = String::with_capacity(len);
+    for b in buf {
+        out.push(CHARSET[b as usize % CHARSET.len()] as char);
+    }
+    out
+}
+
 pub(crate) fn is_rootfs() -> bool {
     if let Ok(s) = statfs(cstr!("/")) {
         s.filesystem_type() == FsType(RAMFS_MAGIC.as_()) || s.filesystem_type() == TMPFS_MAGIC
@@ -77,8 +105,9 @@ impl MagiskInit {
     pub(crate) fn prepare_data(&self) {
         debug!("Setup data tmp");
         cstr!("/data").mkdir(0o755).log_ok();
+        let mut source = random_token(12);
         nix::mount::mount(
-            Some(cstr!("tmpfs")),
+            Some(Utf8CStr::from_string(&mut source)),
             cstr!("/data"),
             Some(cstr!("tmpfs")),
             MsFlags::empty(),

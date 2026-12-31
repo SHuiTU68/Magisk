@@ -1,10 +1,10 @@
-use crate::consts::{PREINITMIRR, SELINUXMOCK};
+use crate::consts::intl_path;
 use crate::ffi::{MagiskInit, preload_ack, preload_lib, preload_policy, split_plat_cil};
 use base::const_format::concatcp;
 use base::nix::fcntl::OFlag;
 use base::{
-    BytesExt, LibcReturn, LoggedResult, MappedFile, ResultExt, Utf8CStr, cstr, debug, error, info,
-    libc, raw_cstr,
+    BytesExt, FsPathBuilder, LibcReturn, LoggedResult, MappedFile, ResultExt, Utf8CStr, Utf8CString,
+    cstr, debug, error, info, libc, raw_cstr,
 };
 use magiskpolicy::ffi::SePolicy;
 use std::io::{Read, Write};
@@ -12,9 +12,11 @@ use std::ptr;
 use std::thread::sleep;
 use std::time::Duration;
 
-const MOCK_VERSION: &Utf8CStr = cstr!(concatcp!(SELINUXMOCK, "/version"));
-const MOCK_LOAD: &Utf8CStr = cstr!(concatcp!(SELINUXMOCK, "/load"));
-const MOCK_ENFORCE: &Utf8CStr = cstr!(concatcp!(SELINUXMOCK, "/enforce"));
+fn mock_path(name: &str) -> Utf8CString {
+    cstr::buf::dynamic(128)
+        .join_path(intl_path("selinux"))
+        .join_path(name)
+}
 
 const SELINUX_MNT: &str = "/sys/fs/selinux";
 const SELINUX_ENFORCE: &Utf8CStr = cstr!(concatcp!(SELINUX_MNT, "/enforce"));
@@ -68,7 +70,8 @@ impl MagiskInit {
         SELINUX_LOAD.unmount().log_ok();
         SELINUX_ENFORCE.unmount().ok();
 
-        let mut sepol = SePolicy::from_file(MOCK_LOAD);
+        let mock_load = mock_path("load");
+        let mut sepol = SePolicy::from_file(&mock_load);
         sepol.magisk_rules();
         sepol.load_rules(rules);
         sepol.to_file(SELINUX_LOAD);
@@ -84,11 +87,16 @@ impl MagiskInit {
     }
 
     fn handle_sepolicy_impl(&mut self) -> LoggedResult<()> {
-        cstr!(SELINUXMOCK).mkdir(0o711)?;
+        let selinux_mock = cstr::buf::dynamic(128).join_path(intl_path("selinux"));
+        selinux_mock.mkdir(0o711)?;
+        let mock_version = mock_path("version");
+        let mock_load = mock_path("load");
+        let mock_enforce = mock_path("enforce");
 
         let mut rules = String::new();
         let mut policy_ver = cstr!("/selinux_version");
-        let rule_file = cstr!(concatcp!("/data/", PREINITMIRR, "/sepolicy.rule"));
+        let mut rule_path = format!("/data/{}/sepolicy.rule", intl_path("preinit"));
+        let rule_file = Utf8CStr::from_string(&mut rule_path);
         if rule_file.exists() {
             debug!("Loading custom sepolicy patch: [{}]", rule_file);
             rule_file
@@ -157,8 +165,8 @@ impl MagiskInit {
                     }
                 }
 
-                mock_file(SELINUX_LOAD, MOCK_LOAD)?;
-                mock_fifo(SELINUX_ENFORCE, MOCK_ENFORCE)?;
+                mock_file(SELINUX_LOAD, &mock_load)?;
+                mock_fifo(SELINUX_ENFORCE, &mock_enforce)?;
             }
             SePatchStrategy::Legacy => {
                 info!("SePatchStrategy: LEGACY");
@@ -171,7 +179,7 @@ impl MagiskInit {
                 // The only purpose of this is to block init's control flow after it mounts
                 // selinuxfs and before it calls security_load_policy().
                 // selinux_android_load_policy() -> set_policy_index() -> open(policy_ver)
-                mock_fifo(policy_ver, MOCK_VERSION)?;
+                mock_fifo(policy_ver, &mock_version)?;
             }
         }
 
@@ -191,11 +199,11 @@ impl MagiskInit {
                 sleep(wait);
             }
 
-            mock_file(SELINUX_LOAD, MOCK_LOAD)?;
-            mock_fifo(SELINUX_ENFORCE, MOCK_ENFORCE)?;
+            mock_file(SELINUX_LOAD, &mock_load)?;
+            mock_fifo(SELINUX_ENFORCE, &mock_enforce)?;
 
             // This will unblock init at selinux_android_load_policy() -> set_policy_index().
-            drop(MOCK_VERSION.open(OFlag::O_WRONLY)?);
+            drop(mock_version.open(OFlag::O_WRONLY)?);
 
             policy_ver.unmount()?;
 
@@ -214,7 +222,7 @@ impl MagiskInit {
                 let mut sepol = SePolicy::from_file(preload_policy());
 
                 // Keep a copy of the original policy for future use
-                preload_policy().copy_to(MOCK_LOAD)?;
+                preload_policy().copy_to(&mock_load)?;
 
                 // Remove the files before loading the policy
                 preload_policy().remove()?;
@@ -231,7 +239,7 @@ impl MagiskInit {
             }
             SePatchStrategy::SelinuxFs | SePatchStrategy::Legacy => {
                 // This open will block until init calls security_getenforce().
-                let mut mock_enforce = MOCK_ENFORCE.open(OFlag::O_WRONLY)?;
+                let mut mock_enforce = mock_enforce.open(OFlag::O_WRONLY)?;
 
                 self.cleanup_and_load(&rules);
 
