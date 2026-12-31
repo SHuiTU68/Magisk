@@ -27,6 +27,13 @@
 //! Note that loading kernel modules is subject to kernel restrictions:
 //! the kernel must be built with `CONFIG_MODULES`, module signing / version
 //! magic / modversions must match, and the caller needs `CAP_SYS_MODULE`.
+//!
+//! The repository also ships a companion kernel module `avc_spoof.ko`
+//! (see `tools/avc_spoof`), which disguises SELinux AVC denial records
+//! raised by the Magisk domain as `priv_app`. Its state is controlled
+//! through the `/sys/module/avc_spoof/parameters/enabled` sysfs node and
+//! persisted in the Magisk database (`avc_spoof` setting) so that
+//! magiskd can restore it on boot.
 
 use crate::consts::MODULEROOT;
 use base::{error, info, warn};
@@ -252,5 +259,105 @@ pub fn load_ko_manual(path: &str, params: &str) -> i32 {
             eprintln!("{path}: {e}");
             1
         }
+    }
+}
+
+const AVC_SPOOF_PARAM: &str = "/sys/module/avc_spoof/parameters/enabled";
+const AVC_SPOOF_KO: &str = "avc_spoof.ko";
+
+fn write_avc_spoof_param(enable: bool) -> Result<(), String> {
+    fs::write(AVC_SPOOF_PARAM, if enable { "1" } else { "0" })
+        .map_err(|e| format!("failed to write {AVC_SPOOF_PARAM}: {e}"))
+}
+
+/// Query whether the `avc_spoof` kernel module is loaded and enabled.
+/// Returns `None` when the module is not loaded.
+pub fn avc_spoof_status() -> Option<bool> {
+    let content = fs::read_to_string(AVC_SPOOF_PARAM).ok()?;
+    match content.trim() {
+        "Y" | "y" | "1" => Some(true),
+        "N" | "n" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+fn find_avc_spoof_ko() -> Option<std::path::PathBuf> {
+    let root = Path::new(MODULEROOT);
+    let mut modules = Vec::new();
+    if let Ok(rd) = fs::read_dir(root) {
+        for entry in rd.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let name = match file_name.to_str() {
+                Some(name) => name,
+                None => continue,
+            };
+            if name == ".core" {
+                continue;
+            }
+            let mdir = entry.path();
+            if mdir.join(DISABLE_FILE).exists() || mdir.join("remove").exists() {
+                continue;
+            }
+            modules.push(name.to_string());
+        }
+    }
+    modules.sort();
+    for name in modules {
+        let ko = root.join(&name).join(MODULE_KO_DIR).join(AVC_SPOOF_KO);
+        if ko.is_file() {
+            return Some(ko);
+        }
+    }
+    None
+}
+
+/// Enable or disable AVC log spoofing. When enabling and the module is not
+/// loaded yet, try to load `avc_spoof.ko` from an enabled module's
+/// `kernel/` directory first.
+pub fn set_avc_spoof(enable: bool) -> Result<(), String> {
+    if avc_spoof_status().is_some() {
+        return write_avc_spoof_param(enable);
+    }
+    if !enable {
+        // Not loaded means nothing is spoofed already.
+        return Ok(());
+    }
+    let ko = find_avc_spoof_ko().ok_or_else(|| {
+        format!(
+            "{AVC_SPOOF_KO} is not loaded and was not found in any enabled module's {MODULE_KO_DIR}/ directory"
+        )
+    })?;
+    match try_load(&ko, "enabled=1") {
+        Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
+            info!("avc_spoof: loaded {}", ko.display());
+            match avc_spoof_status() {
+                Some(true) => Ok(()),
+                Some(false) => write_avc_spoof_param(true),
+                None => Err(format!(
+                    "loaded {} but {AVC_SPOOF_PARAM} is missing",
+                    ko.display()
+                )),
+            }
+        }
+        Err(e) => Err(format!("failed to load {}: {e}", ko.display())),
+    }
+}
+
+/// Restore the persisted AVC spoof setting during post-fs-data.
+pub fn apply_avc_spoof(enable: bool) {
+    if avc_spoof_status().is_none() {
+        if enable {
+            warn!(
+                "avc_spoof: enabled in settings but the kernel module is not loaded; place {AVC_SPOOF_KO} in a module's {MODULE_KO_DIR}/ directory"
+            );
+        }
+        return;
+    }
+    match write_avc_spoof_param(enable) {
+        Ok(()) => info!("avc_spoof: {}", if enable { "enabled" } else { "disabled" }),
+        Err(e) => error!("avc_spoof: {e}"),
     }
 }

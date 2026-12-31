@@ -155,6 +155,11 @@ impl MagiskD {
         // Load kernel modules before running any module scripts so that
         // boot scripts and early services can use them.
         crate::kmod::load_kernel_modules();
+        match self.get_db_setting(DbEntryKey::AvcSpoof) {
+            1 => crate::kmod::apply_avc_spoof(true),
+            0 => crate::kmod::apply_avc_spoof(false),
+            _ => {}
+        }
 
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(

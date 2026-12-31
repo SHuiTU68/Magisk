@@ -41,6 +41,8 @@ data class SettingsUiState(
     val zygiskEnabled: Boolean = false,
     val isZygiskPendingReboot: Boolean = false,
     val denyListEnabled: Boolean = false,
+    val isAvcSpoofSupported: Boolean = false,
+    val avcSpoofEnabled: Boolean = false,
 
     // Superuser Section
     val suAuthEnabled: Boolean = false,

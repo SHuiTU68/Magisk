@@ -86,3 +86,7 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 - `native/src/core/bootstages.rs`：`post-fs-data` 阶段调用 `load_kernel_modules()`
 - `native/src/core/magisk.rs`：`--load-ko` 命令行入口
 - `native/src/sepolicy/rules.rs`：为 `magisk` 域添加 `allow kernel:system module_load`
+
+## 8. 配套模块：AVC 日志伪装
+
+仓库在 `tools/avc_spoof/` 提供一个示例内核模块 `avc_spoof.ko`（源码 + Kbuild Makefile + 编译脚本），用于把 Magisk 域的 SELinux AVC 拒绝日志改写为 `priv_app`。把它放入某个 Magisk 模块的 `kernel/` 目录即可被本加载器自动加载，并通过 `magisk --avc-spoof on|off|status` 或 Magisk App 设置页开关控制，详见 [avc_spoof.md](avc_spoof.md)。

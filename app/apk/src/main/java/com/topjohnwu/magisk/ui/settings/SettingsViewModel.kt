@@ -28,6 +28,10 @@ class SettingsViewModel : BaseViewModel() {
     private val _uiState = MutableStateFlow(buildInitialState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()
 
+    init {
+        refreshAvcSpoof()
+    }
+
     private fun buildInitialState(): SettingsUiState {
         val isDynamicColorSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
         val selectedColorIndex = ColorMode.fromValue(Config.colorMode).toUiIndex(isDynamicColorSupported)
@@ -90,6 +94,23 @@ class SettingsViewModel : BaseViewModel() {
 
     fun refreshEnvironment() {
         _uiState.update { it.withEnvironment() }
+        refreshAvcSpoof()
+    }
+
+    private fun refreshAvcSpoof() {
+        viewModelScope.launch {
+            Shell.cmd("magisk --avc-spoof status").submit { result ->
+                val output = result.out.joinToString("\n")
+                val loaded = output.contains("module: loaded")
+                val enabled = output.contains("module: loaded, enabled")
+                _uiState.update {
+                    it.copy(
+                        isAvcSpoofSupported = loaded,
+                        avcSpoofEnabled = enabled,
+                    )
+                }
+            }
+        }
     }
 
     fun setColorMode(index: Int) {
@@ -197,6 +218,16 @@ class SettingsViewModel : BaseViewModel() {
                 Config.denyList = enabled
             } else {
                 _uiState.update { it.copy(denyListEnabled = !enabled) }
+            }
+        }
+    }
+
+    fun toggleAvcSpoof(enabled: Boolean) {
+        _uiState.update { it.copy(avcSpoofEnabled = enabled) }
+        val cmd = if (enabled) "on" else "off"
+        Shell.cmd("magisk --avc-spoof $cmd").submit { result ->
+            if (!result.isSuccess) {
+                _uiState.update { it.copy(avcSpoofEnabled = !enabled) }
             }
         }
     }

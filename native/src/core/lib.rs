@@ -95,6 +95,7 @@ pub mod ffi {
         DenylistConfig,
         ZygiskConfig,
         BootloopCount,
+        AvcSpoof,
     }
 
     #[repr(i32)]

@@ -27,6 +27,7 @@ Options:
    --remove-modules [-n]     remove all modules, reboot if -n is not provided
    --install-module ZIP      install a module zip file
    --load-ko FILE [PARAMS]   load a kernel module (.ko) into the kernel
+   --avc-spoof on|off|status toggle AVC log spoofing (needs avc_spoof.ko)
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -78,6 +79,7 @@ enum MagiskAction {
     Path(PathCmd),
     DenyList(DenyList),
     LoadKo(LoadKo),
+    AvcSpoof(AvcSpoof),
     PreInitDevice(PreInitDevice),
 }
 
@@ -187,6 +189,13 @@ struct LoadKo {
 }
 
 #[derive(FromArgs)]
+#[argh(subcommand, name = "--avc-spoof")]
+struct AvcSpoof {
+    #[argh(positional)]
+    action: String,
+}
+
+#[derive(FromArgs)]
 #[argh(subcommand, name = "--preinit-device")]
 struct PreInitDevice {}
 
@@ -290,6 +299,9 @@ impl MagiskAction {
                 let params = args[1..].join(" ");
                 return Ok(crate::kmod::load_ko_manual(&args[0], &params));
             }
+            AvcSpoof(self::AvcSpoof { action }) => {
+                return Ok(avc_spoof_cli(&action));
+            }
             PreInitDevice(_) => {
                 let name = find_preinit_device();
                 if name.is_empty() {
@@ -300,6 +312,63 @@ impl MagiskAction {
             }
         };
         Ok(0)
+    }
+}
+
+fn db_exec_sql(sql: &str) -> LoggedResult<Vec<String>> {
+    let mut fd = connect_daemon(RequestCode::SQLITE_CMD, false)?;
+    sql.encode(&mut fd)?;
+    let mut lines = Vec::new();
+    loop {
+        let line = String::decode(&mut fd)?;
+        if line.is_empty() {
+            break;
+        }
+        lines.push(line);
+    }
+    Ok(lines)
+}
+
+fn avc_spoof_cli(action: &str) -> i32 {
+    match action {
+        "on" | "off" => {
+            let enable = action == "on";
+            if let Err(e) = crate::kmod::set_avc_spoof(enable) {
+                eprintln!("avc-spoof: {e}");
+                return 1;
+            }
+            let sql = format!(
+                "INSERT OR REPLACE INTO settings (key,value) VALUES('avc_spoof',{})",
+                enable as i32
+            );
+            if db_exec_sql(&sql).is_err() {
+                eprintln!("avc-spoof: failed to save setting to magisk.db");
+                return 1;
+            }
+            println!("avc-spoof: {}", if enable { "enabled" } else { "disabled" });
+            0
+        }
+        "status" => {
+            match crate::kmod::avc_spoof_status() {
+                Some(true) => println!("module: loaded, enabled"),
+                Some(false) => println!("module: loaded, disabled"),
+                None => println!("module: not loaded"),
+            }
+            let saved = db_exec_sql("SELECT value FROM settings WHERE key='avc_spoof'")
+                .ok()
+                .and_then(|lines| lines.into_iter().next())
+                .and_then(|line| line.split_once('=').map(|(_, v)| v.trim().to_string()));
+            match saved.as_deref() {
+                Some("1") => println!("boot setting: enabled"),
+                Some("0") => println!("boot setting: disabled"),
+                _ => println!("boot setting: not set"),
+            }
+            0
+        }
+        _ => {
+            eprintln!("Usage: magisk --avc-spoof on|off|status");
+            1
+        }
     }
 }
 
