@@ -225,6 +225,37 @@ pub fn find_preinit_device() -> String {
         .to_string()
 }
 
+// Directories where Magisk injects its own runtime (su, magisk, resetprop,
+// zygisk libraries). Their mounts must still be unmounted for denylisted apps.
+fn is_magisk_runtime_dir(target: &str) -> bool {
+    let dir = target.rsplit('/').next().unwrap_or(target);
+    matches!(
+        dir,
+        "bin" | "xbin" | "sbin" | "lib" | "lib64" | "vendor_bin" | "vendor_lib"
+    ) || target.starts_with("/system/bin/")
+        || target.starts_with("/system/xbin/")
+        || target.starts_with("/system/lib")
+        || target.starts_with("/vendor/bin")
+        || target.starts_with("/vendor/lib")
+}
+
+// Mount records that only carry module content (the files provided by
+// installed modules: fonts, overlays, apps, media, configs, ...). These are
+// kept mounted for denylisted apps so that modules keep working there; only
+// Magisk's own runtime mounts are removed. Keeping them mounted means the
+// mount table of denylisted apps still contains these entries; hiding the
+// records themselves would require kernel support (VFS level), which Magisk,
+// as a userspace solution, does not have.
+fn keep_module_mount(info: &base::MountInfo) -> bool {
+    if info.root.starts_with("/.magisk/modules") || info.root.starts_with("/adb/modules") {
+        // A bind mount of a module file/directory.
+        return true;
+    }
+    info.source == "magisk"
+        && info.root.starts_with("/.magisk/worker")
+        && !is_magisk_runtime_dir(&info.target)
+}
+
 pub fn revert_unmount(pid: i32) {
     if pid > 0 {
         if switch_mnt_ns(pid) != 0 {
@@ -235,9 +266,14 @@ pub fn revert_unmount(pid: i32) {
 
     let mut targets = Vec::new();
 
-    // Unmount Magisk tmpfs and mounts from module files
+    // Unmount Magisk tmpfs and mounts from module files. Module content
+    // mounts stay in place so themes/fonts keep working in denylisted apps.
     for info in parse_mount_info("self") {
         if info.source == "magisk" || info.root.starts_with("/adb/modules") {
+            if keep_module_mount(&info) {
+                debug!("denylist: keeping module mount ({})", info.target);
+                continue;
+            }
             targets.push(info.target);
         }
     }
