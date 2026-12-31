@@ -83,8 +83,8 @@ import com.topjohnwu.magisk.core.R as CoreR
 enum class Tab(val titleRes: Int, val iconRes: Int) {
     HOME(CoreR.string.section_home, R.drawable.ic_home),
     LOG(CoreR.string.logs, R.drawable.ic_bug),
-    MODULES(CoreR.string.modules, R.drawable.ic_module),
     SUPERUSER(CoreR.string.superuser, CoreR.drawable.ic_superuser),
+    MODULES(CoreR.string.modules, R.drawable.ic_module),
     SETTINGS(CoreR.string.settings, R.drawable.ic_settings);
 }
 
