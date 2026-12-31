@@ -96,7 +96,7 @@ fun SettingsScreen(
         onNamespaceModeSelected = viewModel::setNamespaceMode,
         onNotificationModeSelected = viewModel::setNotificationMode,
         onToggleSuRestrict = viewModel::setSuRestrict,
-        onToggleAvcSpoof = viewModel::toggleAvcSpoof,
+        onNavigateToExperimental = dropUnlessResumed { viewModel.navigateToExperimental() },
         onDismissDialog = viewModel::dismissDialog,
         modifier = modifier,
     )
@@ -126,7 +126,7 @@ fun SettingsContent(
     onNamespaceModeSelected: (Int) -> Unit,
     onNotificationModeSelected: (Int) -> Unit,
     onToggleSuRestrict: (Boolean) -> Unit,
-    onToggleAvcSpoof: (Boolean) -> Unit,
+    onNavigateToExperimental: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -211,7 +211,7 @@ fun SettingsContent(
                             onToggleZygisk = onToggleZygisk,
                             onToggleDenyList = onToggleDenyList,
                             onNavigateToDenyList = onNavigateToDenyList,
-                            onToggleAvcSpoof = onToggleAvcSpoof,
+                            onNavigateToExperimental = onNavigateToExperimental,
                         )
                     }
                 }
@@ -401,7 +401,7 @@ private fun MagiskSection(
     onToggleZygisk: (Boolean) -> Unit,
     onToggleDenyList: (Boolean) -> Unit,
     onNavigateToDenyList: () -> Unit,
-    onToggleAvcSpoof: (Boolean) -> Unit,
+    onNavigateToExperimental: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.magisk))
@@ -460,20 +460,17 @@ private fun MagiskSection(
             )
         }
 
-        if (uiState.isAvcSpoofSupported) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
 
-            // AVC log spoof
-            SettingsSwitch(
-                title = stringResource(CoreR.string.settings_avc_spoof),
-                summary = stringResource(CoreR.string.settings_avc_spoof_summary),
-                checked = uiState.avcSpoofEnabled,
-                onCheckedChange = onToggleAvcSpoof
-            )
-        }
+        // Experimental features (AVC log spoof etc.)
+        SettingsArrow(
+            title = stringResource(CoreR.string.settings_experimental_title),
+            summary = stringResource(CoreR.string.settings_experimental_summary),
+            onClick = onNavigateToExperimental
+        )
     }
 }
 

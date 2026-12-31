@@ -1,0 +1,58 @@
+# 模块 WebUI
+
+管理器内置了模块 WebUI 支持。模块在根目录提供 `webroot/index.html` 时，模块卡片会出现 **WebUI**
+按钮，点击后在应用内 WebView 中打开页面。
+
+```
+/data/adb/modules/<module>/
+├── module.prop
+└── webroot/
+    ├── index.html      # 入口，必需
+    ├── style.css
+    └── app.js
+```
+
+页面资源由管理器以 root 身份从模块 `webroot/` 读取（不会把目录复制到外部存储），并通过虚拟域名
+`https://magisk.local/` 提供，因此相对/绝对路径引用都可以正常加载。`webroot/` 的权限和 SELinux
+上下文不需要额外修改。
+
+## JavaScript API
+
+页面中注入 `window.ksu`（同时提供 `window.magisk` 别名），兼容 KernelSU 模块 WebUI 的常用接口，
+也可以直接使用 npm 的 `kernelsu` 库：
+
+| 方法 | 说明 |
+| --- | --- |
+| `ksu.exec(cmd)` | 同步执行 root 命令，返回 stdout 字符串 |
+| `ksu.exec(cmd, options, callback)` | 异步执行；`options` 为 JSON 字符串，支持 `cwd`、`env`；回调 `callback(errno, stdout, stderr)` |
+| `ksu.spawn(cmd, argsJson, optionsJson, callbackName)` | 异步执行并触发 `stdout/stderr` 的 `data` 事件与 `exit` 事件 |
+| `ksu.toast(msg)` | 显示 Toast |
+| `ksu.fullScreen(enable)` | 进入/退出全屏（隐藏系统栏与标题栏） |
+| `ksu.enableEdgeToEdge(enable)` / `ksu.enableInsets(enable)` | 兼容接口，无操作 |
+| `ksu.moduleInfo()` | 返回当前模块信息的 JSON 字符串 |
+| `ksu.listModules()` | 返回所有已安装模块信息的 JSON 数组（Magisk 扩展） |
+| `ksu.listPackages(type)` | 返回已安装包名 JSON 数组，`type` 为 `user` / `system` / `all` |
+| `ksu.getPackagesInfo(packagesJson)` | 返回包信息 JSON 数组 |
+| `ksu.exit()` | 关闭 WebUI 页面 |
+
+### `moduleInfo()` 字段
+
+`moduleDir`、`modulePath`（模块目录）、`webroot`（WebUI 目录）、`id` / `moduleId`、
+`name`、`version`、`versionCode`、`author`、`description`、`hasWebUi`（恒为 `true`）、
+`manager`（`magisk`）、`managerName`、`managerVersion`、`managerVersionCode`。
+
+```js
+const info = JSON.parse(ksu.moduleInfo());
+console.log(info.id, info.moduleDir, info.webroot);
+const modules = JSON.parse(ksu.listModules());
+```
+
+> 注意：WebUI 中的命令以 root 身份执行，页面拥有与模块相同的最高权限，请只安装可信模块。
+
+## 实验性功能页
+
+设置 → Magisk → **实验性功能** 中集中放置实验性开关：
+
+- **AVC 日志伪装**：开关始终显示，不再依赖 `avc_spoof.ko` 是否已加载。对应命令为
+  `magisk --avc-spoof on|off`；开启时会尝试从已启用模块的 `kernel/avc_spoof.ko` 加载模块，
+  未找到时提示失败。未加载状态下页面会额外显示提示文字，但勾选状态会回退到持久化的开机设置。

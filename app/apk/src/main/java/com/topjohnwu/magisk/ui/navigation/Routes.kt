@@ -30,4 +30,18 @@ sealed interface Route : NavKey, Parcelable {
         val dir: String,
         val name: String,
     ) : Route
+
+    @Parcelize
+    data class WebUi(
+        val dir: String,
+        val name: String,
+        val id: String,
+        val version: String,
+        val versionCode: Int,
+        val author: String,
+        val description: String,
+    ) : Route
+
+    @Parcelize
+    data object Experimental : Route
 }

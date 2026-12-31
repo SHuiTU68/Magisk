@@ -129,6 +129,20 @@ class ModuleViewModel : AsyncLoadViewModel() {
         navigateTo(Route.Action(dir, name))
     }
 
+    fun openWebUi(module: LocalModule) {
+        navigateTo(
+            Route.WebUi(
+                dir = module.base.name,
+                name = module.name,
+                id = module.id,
+                version = module.version,
+                versionCode = module.versionCode,
+                author = module.author,
+                description = module.description,
+            )
+        )
+    }
+
     fun toggleEnabled(item: ModuleItem) {
         val newEnabled = !item.isEnabled
         item.module.enable = newEnabled

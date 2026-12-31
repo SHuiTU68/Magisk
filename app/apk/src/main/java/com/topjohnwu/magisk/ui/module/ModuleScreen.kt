@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Web
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -397,6 +398,29 @@ private fun ModuleCard(
                                     )
                                     Text(
                                         text = stringResource(CoreR.string.module_action),
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+                        if (item.module.hasWebUi) {
+                            FilledTonalButton(
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                onClick = dropUnlessResumed {
+                                    viewModel.openWebUi(item.module)
+                                },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        modifier = Modifier.size(18.dp),
+                                        imageVector = Icons.Default.Web,
+                                        contentDescription = null
+                                    )
+                                    Text(
+                                        text = stringResource(CoreR.string.module_action_webui),
                                         style = MaterialTheme.typography.labelLarge,
                                     )
                                 }
