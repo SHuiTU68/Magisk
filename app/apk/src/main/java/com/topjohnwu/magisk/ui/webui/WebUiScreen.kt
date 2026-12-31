@@ -15,6 +15,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.LocalActivity
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,6 +37,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -113,6 +119,8 @@ fun WebUiScreen(
     val surfaceColor = colorScheme.surface
     val surfaceArgb = surfaceColor.toArgb()
     val colorsCss = remember(colorScheme) { buildColorsCss(colorScheme) }
+    val themeOverrideCss = remember(colorScheme) { buildThemeOverrideCss(colorScheme) }
+    val currentThemeCss by rememberUpdatedState(themeOverrideCss)
     val moduleInfoJson = remember(key) { buildModuleInfoJson(key) }
 
     var fullScreen by remember { mutableStateOf(false) }
@@ -204,6 +212,7 @@ fun WebUiScreen(
                     path = url.path ?: "/",
                     state = state,
                     colorsCss = colorsCss,
+                    themeCss = currentThemeCss,
                 )
             }
 
@@ -224,10 +233,17 @@ fun WebUiScreen(
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                 loadError = null
+                view?.animate()?.cancel()
+                view?.alpha = 0f
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 Timber.tag("WebUI").d("page finished: %s", url ?: "")
+                // Keep the theme in sync for pages that were already loaded
+                // before the Compose color scheme changed, and fade the page in
+                // instead of popping from a blank WebView.
+                view?.evaluateJavascript(themeInjectScript(currentThemeCss), null)
+                view?.animate()?.alpha(1f)?.setDuration(240L)?.start()
             }
 
             override fun onReceivedError(
@@ -272,6 +288,10 @@ fun WebUiScreen(
         }
     )
 
+    LaunchedEffect(themeOverrideCss) {
+        webView.evaluateJavascript(themeInjectScript(themeOverrideCss), null)
+    }
+
     LaunchedEffect(fullScreen) {
         val window = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(window, window.decorView)
@@ -293,10 +313,28 @@ fun WebUiScreen(
         }
     }
 
+    var entered by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { entered = true }
+    val enterScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.94f,
+        animationSpec = tween(360, easing = FastOutSlowInEasing),
+        label = "webuiEnterScale",
+    )
+    val enterAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(280),
+        label = "webuiEnterAlpha",
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(surfaceColor),
+            .background(surfaceColor)
+            .graphicsLayer {
+                scaleX = enterScale
+                scaleY = enterScale
+                alpha = enterAlpha
+            },
     ) {
         AndroidView(
             factory = { container },
@@ -357,6 +395,7 @@ private fun serveWebroot(
     path: String,
     state: WebUiState,
     colorsCss: String,
+    themeCss: String,
 ): WebResourceResponse {
     val decoded = Uri.decode(path).ifEmpty { "/" }
     val rel = decoded.removePrefix("/").ifEmpty { "index.html" }
@@ -393,7 +432,11 @@ private fun serveWebroot(
         if (len in 1..(32L * 1024 * 1024)) {
             // Buffer small assets so the WebView never depends on the root
             // service pipe stream staying alive while it parses the response.
-            val data = file.newInputStream().use { it.readBytes() }
+            var data = file.newInputStream().use { it.readBytes() }
+            if (mime == "text/html") {
+                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss)
+                data = html.toByteArray(Charsets.UTF_8)
+            }
             headers["Content-Length"] = data.size.toString()
             WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(data))
         } else {
@@ -471,60 +514,143 @@ private fun mimeTypeFor(path: String): String {
     }
 }
 
-private fun buildColorsCss(scheme: ColorScheme): String {
-    fun androidx.compose.ui.graphics.Color.hex(): String =
-        String.format("#%06X", 0xFFFFFF and toArgb())
+private const val THEME_STYLE_ID = "magisk-webui-theme"
 
-    val colors = linkedMapOf(
-        "primary" to scheme.primary,
-        "onPrimary" to scheme.onPrimary,
-        "primaryContainer" to scheme.primaryContainer,
-        "onPrimaryContainer" to scheme.onPrimaryContainer,
-        "inversePrimary" to scheme.inversePrimary,
-        "secondary" to scheme.secondary,
-        "onSecondary" to scheme.onSecondary,
-        "secondaryContainer" to scheme.secondaryContainer,
-        "onSecondaryContainer" to scheme.onSecondaryContainer,
-        "tertiary" to scheme.tertiary,
-        "onTertiary" to scheme.onTertiary,
-        "tertiaryContainer" to scheme.tertiaryContainer,
-        "onTertiaryContainer" to scheme.onTertiaryContainer,
-        "background" to scheme.background,
-        "onBackground" to scheme.onBackground,
-        "surface" to scheme.surface,
-        "tonalSurface" to scheme.surfaceContainerLow,
-        "onSurface" to scheme.onSurface,
-        "surfaceVariant" to scheme.surfaceVariant,
-        "onSurfaceVariant" to scheme.onSurfaceVariant,
-        "surfaceTint" to scheme.surfaceTint,
-        "inverseSurface" to scheme.inverseSurface,
-        "inverseOnSurface" to scheme.inverseOnSurface,
-        "error" to scheme.error,
-        "onError" to scheme.onError,
-        "errorContainer" to scheme.errorContainer,
-        "onErrorContainer" to scheme.onErrorContainer,
-        "outline" to scheme.outline,
-        "outlineVariant" to scheme.outlineVariant,
-        "scrim" to scheme.scrim,
-        "surfaceBright" to scheme.surfaceBright,
-        "surfaceDim" to scheme.surfaceDim,
-        "surfaceContainer" to scheme.surfaceContainer,
-        "surfaceContainerHigh" to scheme.surfaceContainerHigh,
-        "surfaceContainerHighest" to scheme.surfaceContainerHighest,
-        "surfaceContainerLow" to scheme.surfaceContainerLow,
-        "surfaceContainerLowest" to scheme.surfaceContainerLowest,
-        "filledTonalButtonContentColor" to scheme.onPrimaryContainer,
-        "filledTonalButtonContainerColor" to scheme.secondaryContainer,
-        "filledTonalButtonDisabledContentColor" to scheme.onSurfaceVariant,
-        "filledTonalButtonDisabledContainerColor" to scheme.surfaceVariant,
-        "filledCardContentColor" to scheme.onPrimaryContainer,
-        "filledCardContainerColor" to scheme.primaryContainer,
-        "filledCardDisabledContentColor" to scheme.onSurfaceVariant,
-        "filledCardDisabledContainerColor" to scheme.surfaceVariant,
+private fun themeInjectScript(css: String): String = buildString {
+    append("(function(){")
+    append("var id='").append(THEME_STYLE_ID).append("';")
+    append("var e=document.getElementById(id);")
+    append("if(!e){e=document.createElement('style');e.id=id;(document.head||document.documentElement).appendChild(e);}")
+    append("e.textContent=").append(org.json.JSONObject.quote(css)).append(";")
+    append("})();")
+}
+
+private fun injectThemeIntoHtml(html: String, css: String): String {
+    if (css.isEmpty()) return html
+    val style = "<style id=\"$THEME_STYLE_ID\">\n$css\n</style>"
+    val head = Regex("(?i)<head(\\s[^>]*)?>").find(html)
+    val anchor = head ?: Regex("(?i)<html(\\s[^>]*)?>").find(html) ?: return style + html
+    val insertAt = anchor.range.last + 1
+    return html.substring(0, insertAt) + "\n" + style + html.substring(insertAt)
+}
+
+private fun buildThemeOverrideCss(scheme: ColorScheme): String {
+    fun ComposeColor.hex(): String = String.format("#%06X", 0xFFFFFF and toArgb())
+    fun ComposeColor.rgba(alpha: Float): String {
+        val argb = toArgb()
+        val r = (argb shr 16) and 0xFF
+        val g = (argb shr 8) and 0xFF
+        val b = argb and 0xFF
+        return String.format(Locale.ROOT, "rgba(%d,%d,%d,%.2f)", r, g, b, alpha)
+    }
+
+    val colors = linkedMapOf<String, String>()
+    for ((name, color) in themeColors(scheme)) {
+        colors[name] = color.hex()
+    }
+    // Common aliases used by module WebUIs that do not import
+    // /internal/colors.css (e.g. the PUI theme page).
+    val aliases = linkedMapOf(
+        "bg" to scheme.surface.hex(),
+        "background" to scheme.surface.hex(),
+        "card" to scheme.surfaceContainerLow.hex(),
+        "card-bg" to scheme.surfaceContainerLow.hex(),
+        "surface-container" to scheme.surfaceContainer.hex(),
+        "surface-container-low" to scheme.surfaceContainerLow.hex(),
+        "surface-container-high" to scheme.surfaceContainerHigh.hex(),
+        "surface-container-highest" to scheme.surfaceContainerHighest.hex(),
+        "surface-container-lowest" to scheme.surfaceContainerLowest.hex(),
+        "surface-variant" to scheme.surfaceVariant.hex(),
+        "line" to scheme.outlineVariant.hex(),
+        "border" to scheme.outlineVariant.hex(),
+        "divider" to scheme.outlineVariant.hex(),
+        "txt" to scheme.onSurface.hex(),
+        "text" to scheme.onSurface.hex(),
+        "on-background" to scheme.onSurface.hex(),
+        "on-surface" to scheme.onSurface.hex(),
+        "dim" to scheme.onSurfaceVariant.hex(),
+        "dim2" to scheme.outline.hex(),
+        "muted" to scheme.onSurfaceVariant.hex(),
+        "accent" to scheme.primary.hex(),
+        "ok" to scheme.primary.hex(),
+        "okbg" to scheme.primary.rgba(0.12f),
+        "warn" to scheme.tertiary.hex(),
+        "warnbg" to scheme.tertiary.rgba(0.12f),
+        "bad" to scheme.error.hex(),
+        "badbg" to scheme.error.rgba(0.12f),
+        "error-bg" to scheme.error.rgba(0.12f),
+        "info" to scheme.primary.hex(),
+        "bar" to scheme.surface.rgba(0.58f),
     )
+    for ((name, value) in aliases) {
+        if (name !in colors) colors[name] = value
+    }
+    val dark = scheme.surface.luminance() < 0.5f
     return buildString {
         append(":root {\n")
-        for ((name, color) in colors) {
+        append("  color-scheme: ").append(if (dark) "dark" else "light").append(" !important;\n")
+        for ((name, value) in colors) {
+            append("  --").append(name).append(": ").append(value).append(" !important;\n")
+        }
+        append("}\n")
+    }
+}
+
+private fun themeColors(scheme: ColorScheme): Map<String, ComposeColor> = linkedMapOf(
+    "primary" to scheme.primary,
+    "onPrimary" to scheme.onPrimary,
+    "primaryContainer" to scheme.primaryContainer,
+    "onPrimaryContainer" to scheme.onPrimaryContainer,
+    "inversePrimary" to scheme.inversePrimary,
+    "secondary" to scheme.secondary,
+    "onSecondary" to scheme.onSecondary,
+    "secondaryContainer" to scheme.secondaryContainer,
+    "onSecondaryContainer" to scheme.onSecondaryContainer,
+    "tertiary" to scheme.tertiary,
+    "onTertiary" to scheme.onTertiary,
+    "tertiaryContainer" to scheme.tertiaryContainer,
+    "onTertiaryContainer" to scheme.onTertiaryContainer,
+    "background" to scheme.background,
+    "onBackground" to scheme.onBackground,
+    "surface" to scheme.surface,
+    "tonalSurface" to scheme.surfaceContainerLow,
+    "onSurface" to scheme.onSurface,
+    "surfaceVariant" to scheme.surfaceVariant,
+    "onSurfaceVariant" to scheme.onSurfaceVariant,
+    "surfaceTint" to scheme.surfaceTint,
+    "inverseSurface" to scheme.inverseSurface,
+    "inverseOnSurface" to scheme.inverseOnSurface,
+    "error" to scheme.error,
+    "onError" to scheme.onError,
+    "errorContainer" to scheme.errorContainer,
+    "onErrorContainer" to scheme.onErrorContainer,
+    "outline" to scheme.outline,
+    "outlineVariant" to scheme.outlineVariant,
+    "scrim" to scheme.scrim,
+    "surfaceBright" to scheme.surfaceBright,
+    "surfaceDim" to scheme.surfaceDim,
+    "surfaceContainer" to scheme.surfaceContainer,
+    "surfaceContainerHigh" to scheme.surfaceContainerHigh,
+    "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+    "surfaceContainerLow" to scheme.surfaceContainerLow,
+    "surfaceContainerLowest" to scheme.surfaceContainerLowest,
+    "filledTonalButtonContentColor" to scheme.onPrimaryContainer,
+    "filledTonalButtonContainerColor" to scheme.secondaryContainer,
+    "filledTonalButtonDisabledContentColor" to scheme.onSurfaceVariant,
+    "filledTonalButtonDisabledContainerColor" to scheme.surfaceVariant,
+    "filledCardContentColor" to scheme.onPrimaryContainer,
+    "filledCardContainerColor" to scheme.primaryContainer,
+    "filledCardDisabledContentColor" to scheme.onSurfaceVariant,
+    "filledCardDisabledContainerColor" to scheme.surfaceVariant,
+)
+
+private fun buildColorsCss(scheme: ColorScheme): String {
+    fun ComposeColor.hex(): String =
+        String.format("#%06X", 0xFFFFFF and toArgb())
+
+    return buildString {
+        append(":root {\n")
+        for ((name, color) in themeColors(scheme)) {
             append("  --").append(name).append(": ").append(color.hex()).append(";\n")
         }
         append("}\n")

@@ -123,6 +123,18 @@ impl ModulePaths<'_> {
         }
     }
 
+    fn from_roots<'a>(
+        real: &'a mut dyn Utf8CStrBuf,
+        module: &'a mut dyn Utf8CStrBuf,
+        module_mnt: &'a mut dyn Utf8CStrBuf,
+    ) -> ModulePaths<'a> {
+        ModulePaths {
+            real: PathTracker::from(real),
+            module: PathTracker::from(module),
+            module_mnt: PathTracker::from(module_mnt),
+        }
+    }
+
     fn set_module(&mut self, module: &str) -> ModulePaths<'_> {
         ModulePaths {
             real: self.real.reborrow(),
@@ -216,6 +228,7 @@ impl FsNode {
             return Ok(());
         };
         let mut dir = Directory::open(paths.module())?;
+        let is_system_root = paths.real().as_str() == "/system";
 
         while let Some(entry) = dir.read()? {
             let entry_paths = paths.append(entry.name());
@@ -229,6 +242,55 @@ impl FsNode {
                 // Read the link and store its target
                 let mut link = cstr::buf::default();
                 path.read_link(&mut link)?;
+
+                // Modules commonly expose secondary partitions as symlinks, e.g.
+                // "system/product -> ../product" or "system/vendor -> ../vendor".
+                // Follow these partition links and collect the target directory so
+                // the module files are mounted to the real partition path (/product,
+                // /vendor, /system_ext). Without this, the partition subtree would be
+                // treated as a plain symlink node and skipped during commit.
+                let name = entry.name();
+                if is_system_root
+                    && SECONDARY_READ_ONLY_PARTITIONS
+                        .iter()
+                        .any(|p| p.trim_start_matches('/') == name)
+                {
+                    let mut module_target = cstr::buf::default();
+                    let mut mnt_target = cstr::buf::default();
+                    let mut real_target = cstr::buf::default();
+                    let mut resolved = false;
+                    if let Some(parent) = entry_paths.module().parent_dir()
+                        && let Some(mnt_parent) = entry_paths.module_mnt().parent_dir()
+                    {
+                        module_target.append_path(parent).append_path(link.as_str());
+                        mnt_target.append_path(mnt_parent).append_path(link.as_str());
+                        real_target.append_path("/").append_path(name);
+                        if module_target
+                            .get_attr()
+                            .map(|attr| attr.is_dir())
+                            .unwrap_or(false)
+                            && mnt_target
+                                .get_attr()
+                                .map(|attr| attr.is_dir())
+                                .unwrap_or(false)
+                        {
+                            let resolved_paths = ModulePaths::from_roots(
+                                &mut real_target,
+                                &mut module_target,
+                                &mut mnt_target,
+                            );
+                            let node = children
+                                .entry(name.to_string())
+                                .or_insert_with(FsNode::new_dir);
+                            node.collect(resolved_paths)?;
+                            resolved = true;
+                        }
+                    }
+                    if resolved {
+                        continue;
+                    }
+                }
+
                 children
                     .entry(entry.name().to_string())
                     .or_insert_with(|| FsNode::Symlink {

@@ -88,6 +88,53 @@ fun ExperimentalScreen(
                     onCheckedChange = viewModel::toggleAvcSpoof,
                 )
             }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+            ) {
+                val kpatchSummary = buildString {
+                    append(stringResource(CoreR.string.settings_kpatch_lkm_summary))
+                    append('\n')
+                    if (uiState.kpatchLoaded) {
+                        val version = uiState.kpatchVersion
+                        append(
+                            if (version != null) {
+                                stringResource(CoreR.string.settings_kpatch_lkm_loaded, version)
+                            } else {
+                                stringResource(CoreR.string.settings_kpatch_lkm_loaded_unknown)
+                            }
+                        )
+                    } else {
+                        append(stringResource(CoreR.string.settings_kpatch_lkm_not_loaded))
+                    }
+                    uiState.kpatchKpmCount?.let {
+                        append('\n')
+                        append(stringResource(CoreR.string.settings_kpatch_lkm_kpm, it))
+                    }
+                    uiState.kpatchKernel?.let {
+                        append('\n')
+                        append(stringResource(CoreR.string.settings_kpatch_lkm_kernel, it))
+                    }
+                    append('\n')
+                    val candidate = uiState.kpatchCandidate
+                    if (candidate != null) {
+                        append(stringResource(CoreR.string.settings_kpatch_lkm_candidate, candidate))
+                    } else {
+                        append(stringResource(CoreR.string.settings_kpatch_lkm_no_candidate))
+                    }
+                }
+                SettingsSwitch(
+                    title = stringResource(CoreR.string.settings_kpatch_lkm),
+                    summary = kpatchSummary,
+                    checked = uiState.kpatchEnabled,
+                    onCheckedChange = viewModel::toggleKpatch,
+                )
+            }
         }
     }
 }

@@ -108,3 +108,15 @@ dmesg | grep avc
 - 如果 `dmesg` 里出现 `avc_spoof: failed to probe slow_avc_audit`，说明内核里没有这个符号或 kprobe 被禁用；
 - 如果 `avc_spoof: cannot resolve source context` / `destination context`，说明 `src_ctx` / `dst_ctx` 在当前策略中不存在，用上面参数表改成设备实际的上下文；
 - 如果加载报 `ENOENT` / `ENOSYS` / `EKEYREJECTED`，分别参考上面编译表格里的说明。
+
+## KernelPatch-Next KPM 后端
+
+如果设备没有可用的 `avc_spoof.ko`，但已经加载了 KernelPatch-Next（`kernelpatch.ko`，
+可在设置 → 实验性功能中开启 KPatch-Next LKM），管理器会在开启 AVC 伪装时自动把内置的
+`avc_spoof.kpm` 释放到 `/data/adb/magisk/avc_spoof.kpm` 并通过 supercall 加载。
+
+- 源码位于 `tools/avc_spoof/kpm/avc_spoof.c`，重新编译：
+  `KP_DIR=/path/to/KPatch-Next-EXP ./tools/avc_spoof/build_kpm.sh`
+- 编译产物 `tools/avc_spoof/avc_spoof.kpm` 会被编译进 Magisk 可执行文件，无需手动复制。
+- KPM hook 的是 `slow_avc_audit`，只改写审计输出中的 `ssid`/`tsid`，不改变 SELinux
+  策略与访问检查结果；开启/关闭状态仍由 `magisk --avc-spoof on|off` 控制。

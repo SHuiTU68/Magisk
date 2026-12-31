@@ -246,5 +246,15 @@
     <string name="settings_experimental_summary">存放 AVC 日志伪装等实验性开关</string>
     <string name="settings_avc_spoof_not_loaded">avc_spoof.ko 未加载：请把它放入已启用模块的 kernel/ 目录，或手动加载</string>
     <string name="settings_avc_spoof_failed">修改 AVC 伪装设置失败</string>
+    <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
+    <string name="settings_kpatch_lkm_summary">在 post-fs-data 阶段加载 KernelPatch-Next 内核模块</string>
+    <string name="settings_kpatch_lkm_loaded">已加载（版本 %1$s）</string>
+    <string name="settings_kpatch_lkm_loaded_unknown">已加载</string>
+    <string name="settings_kpatch_lkm_not_loaded">未加载</string>
+    <string name="settings_kpatch_lkm_candidate">模块文件：%1$s</string>
+    <string name="settings_kpatch_lkm_no_candidate">未找到匹配的 kernelpatch.ko，请放入 /data/adb/magisk/ 或已启用模块的 kernel/ 目录</string>
+    <string name="settings_kpatch_lkm_kernel">内核：%1$s</string>
+    <string name="settings_kpatch_lkm_kpm">KPM 模块数：%1$d</string>
+    <string name="settings_kpatch_lkm_failed">修改 KPatch-Next 设置失败</string>
     <string name="webui_load_failed">WebUI 加载失败</string>
 </resources>

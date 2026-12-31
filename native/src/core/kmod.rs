@@ -36,8 +36,9 @@
 //! build matching the running kernel (KMI files are named like
 //! `android15-6.6_kernelpatch.ko`), and loads it before any other kernel
 //! module so that KPM/KPatch dependent services can use it right away.
-//! `kernelpatch.ko` is looked up in `/data/adb/kp-next`, `/data/adb/kp-next/kernel`
-//! and in the `kernel/` directory of every enabled module. The behaviour is
+//! `kernelpatch.ko` is looked up in `/data/adb/magisk/kp-next`,
+//! `/data/adb/magisk`, `/data/adb/magisk/kernel`, the legacy `/data/adb/kp-next`
+//! directory and in the `kernel/` directory of every enabled module. The behaviour is
 //! persisted in the Magisk database (`kpatch_lkm` setting, default enabled).
 //!
 //! The repository also ships a companion kernel module `avc_spoof.ko`
@@ -53,6 +54,7 @@ use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Error as IoError;
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use base::libc;
@@ -229,14 +231,19 @@ fn load_dir(dir: &Path, label: &str) {
 // KernelPatch (KPatch-Next) LKM support
 // ---------------------------------------------------------------------------
 
-const KPATCH_DIR: &str = "/data/adb/kp-next";
-const KPATCH_KO_HINT: &str = "place kernelpatch.ko or a KMI-specific <kmi>_kernelpatch.ko in an enabled module's kernel/ directory or in /data/adb/kp-next";
+const KPATCH_DIR: &str = "/data/adb/magisk";
+const KPATCH_SUBDIR: &str = "/data/adb/magisk/kp-next";
+const KPATCH_LEGACY_DIR: &str = "/data/adb/kp-next";
+const KPATCH_KO_HINT: &str = "place kernelpatch.ko or a KMI-specific <kmi>_kernelpatch.ko in /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kernel/ or an enabled module's kernel/ directory";
 
 const SUPER_SYSCALL_NR: libc::c_long = 45;
 const SUPERCALL_HELLO: libc::c_long = 0x1000;
 const SUPERCALL_HELLO_MAGIC: libc::c_long = 0x20262026;
 const SUPERCALL_KERNELPATCH_VER: libc::c_long = 0x1008;
+const SUPERCALL_KPM_LOAD: libc::c_long = 0x1020;
+const SUPERCALL_KPM_CONTROL: libc::c_long = 0x1022;
 const SUPERCALL_KPM_NUMS: libc::c_long = 0x1030;
+const SUPERCALL_KPM_INFO: libc::c_long = 0x1032;
 
 fn is_kpatch_ko(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -363,13 +370,15 @@ fn kpatch_name_score(
 
 fn kpatch_search_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
-    let kp = std::path::PathBuf::from(KPATCH_DIR);
-    if kp.is_dir() {
-        dirs.push(kp.clone());
-    }
-    let kp_kernel = kp.join(MODULE_KO_DIR);
-    if kp_kernel.is_dir() {
-        dirs.push(kp_kernel);
+    for base in [KPATCH_SUBDIR, KPATCH_DIR, KPATCH_LEGACY_DIR] {
+        let dir = std::path::PathBuf::from(base);
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir.clone());
+        }
+        let kernel = dir.join(MODULE_KO_DIR);
+        if kernel.is_dir() && !dirs.contains(&kernel) {
+            dirs.push(kernel);
+        }
     }
 
     let root = Path::new(MODULEROOT);
@@ -600,21 +609,143 @@ pub fn load_ko_manual(path: &str, params: &str) -> i32 {
 
 const AVC_SPOOF_PARAM: &str = "/sys/module/avc_spoof/parameters/enabled";
 const AVC_SPOOF_KO: &str = "avc_spoof.ko";
+const AVC_SPOOF_KPM_NAME: &str = "avc-spoof";
+const AVC_SPOOF_KPM_PATH: &str = "/data/adb/magisk/avc_spoof.kpm";
+const AVC_SPOOF_KPM_BYTES: &[u8] = include_bytes!("../../../tools/avc_spoof/avc_spoof.kpm");
+
+fn avc_spoof_param_loaded() -> bool {
+    Path::new(AVC_SPOOF_PARAM).exists()
+}
 
 fn write_avc_spoof_param(enable: bool) -> Result<(), String> {
     fs::write(AVC_SPOOF_PARAM, if enable { "1" } else { "0" })
         .map_err(|e| format!("failed to write {AVC_SPOOF_PARAM}: {e}"))
 }
 
-/// Query whether the `avc_spoof` kernel module is loaded and enabled.
-/// Returns `None` when the module is not loaded.
-pub fn avc_spoof_status() -> Option<bool> {
-    let content = fs::read_to_string(AVC_SPOOF_PARAM).ok()?;
+fn parse_avc_spoof_param(content: &str) -> Option<bool> {
     match content.trim() {
         "Y" | "y" | "1" => Some(true),
         "N" | "n" | "0" => Some(false),
         _ => None,
     }
+}
+
+fn kpatch_kpm_info(name: &str) -> Option<String> {
+    if !kpatch_lkm_ready() {
+        return None;
+    }
+    let cname = CString::new(name).ok()?;
+    let mut buf = [0u8; 1024];
+    let ret = unsafe {
+        libc::syscall(
+            SUPER_SYSCALL_NR,
+            std::ptr::null::<u8>(),
+            SUPERCALL_KPM_INFO,
+            cname.as_ptr(),
+            buf.as_mut_ptr(),
+            buf.len(),
+        )
+    };
+    if ret <= 0 {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string())
+}
+
+fn avc_spoof_kpm_loaded() -> bool {
+    kpatch_kpm_info(AVC_SPOOF_KPM_NAME).is_some()
+}
+
+fn kpatch_kpm_control(name: &str, args: &str) -> Result<String, String> {
+    if !kpatch_lkm_ready() {
+        return Err("KernelPatch LKM is not loaded".to_string());
+    }
+    let cname = CString::new(name).map_err(|_| "invalid KPM name".to_string())?;
+    let cargs = CString::new(args).map_err(|_| "invalid KPM args".to_string())?;
+    let mut out = [0u8; 256];
+    let ret = unsafe {
+        libc::syscall(
+            SUPER_SYSCALL_NR,
+            std::ptr::null::<u8>(),
+            SUPERCALL_KPM_CONTROL,
+            cname.as_ptr(),
+            cargs.as_ptr(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if ret < 0 {
+        return Err(format!("KPM control failed: {}", -ret));
+    }
+    Ok(String::from_utf8_lossy(&out)
+        .trim_end_matches('\0')
+        .to_string())
+}
+
+fn ensure_avc_spoof_kpm_file() -> Result<(), String> {
+    let path = Path::new(AVC_SPOOF_KPM_PATH);
+    let up_to_date = fs::metadata(path)
+        .map(|m| m.len() == AVC_SPOOF_KPM_BYTES.len() as u64)
+        .unwrap_or(false);
+    if !up_to_date {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).ok();
+        }
+        fs::write(path, AVC_SPOOF_KPM_BYTES)
+            .map_err(|e| format!("failed to write {AVC_SPOOF_KPM_PATH}: {e}"))?;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
+    }
+    Ok(())
+}
+
+fn control_avc_spoof_kpm(enable: bool) -> Result<(), String> {
+    if !kpatch_lkm_ready() {
+        return Err("KernelPatch LKM is not loaded".to_string());
+    }
+    ensure_avc_spoof_kpm_file()?;
+    if !avc_spoof_kpm_loaded() {
+        let cpath = CString::new(AVC_SPOOF_KPM_PATH).map_err(|_| "invalid path".to_string())?;
+        let ret = unsafe {
+            libc::syscall(
+                SUPER_SYSCALL_NR,
+                std::ptr::null::<u8>(),
+                SUPERCALL_KPM_LOAD,
+                cpath.as_ptr(),
+                std::ptr::null::<u8>(),
+                std::ptr::null::<u8>(),
+            )
+        };
+        if ret < 0 && !avc_spoof_kpm_loaded() {
+            return Err(format!("failed to load {AVC_SPOOF_KPM_PATH}: {}", -ret));
+        }
+    }
+    let arg = if enable { "1" } else { "0" };
+    kpatch_kpm_control(AVC_SPOOF_KPM_NAME, arg)?;
+    Ok(())
+}
+
+fn avc_spoof_kpm_status() -> Option<bool> {
+    if !avc_spoof_kpm_loaded() {
+        return None;
+    }
+    let out = kpatch_kpm_control(AVC_SPOOF_KPM_NAME, "").ok()?;
+    if out.starts_with("disabled") {
+        Some(false)
+    } else if out.starts_with("enabled") {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Query whether the AVC spoof is loaded and enabled.
+/// Supports both the standalone `avc_spoof.ko` module and the
+/// KernelPatch-Next KPM backend. Returns `None` when neither is loaded.
+pub fn avc_spoof_status() -> Option<bool> {
+    if let Ok(content) = fs::read_to_string(AVC_SPOOF_PARAM) {
+        return parse_avc_spoof_param(&content);
+    }
+    avc_spoof_kpm_status()
 }
 
 fn find_avc_spoof_ko() -> Option<std::path::PathBuf> {
@@ -650,50 +781,68 @@ fn find_avc_spoof_ko() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Enable or disable AVC log spoofing. When enabling and the module is not
-/// loaded yet, try to load `avc_spoof.ko` from an enabled module's
-/// `kernel/` directory first.
+/// Enable or disable AVC log spoofing. When enabling and no backend is loaded
+/// yet, tries `avc_spoof.ko` from an enabled module first, then falls back to
+/// the bundled KPM loaded through KernelPatch-Next.
 pub fn set_avc_spoof(enable: bool) -> Result<(), String> {
-    if avc_spoof_status().is_some() {
+    if avc_spoof_param_loaded() {
         return write_avc_spoof_param(enable);
+    }
+    if avc_spoof_kpm_loaded() {
+        return control_avc_spoof_kpm(enable);
     }
     if !enable {
         // Not loaded means nothing is spoofed already.
         return Ok(());
     }
-    let ko = find_avc_spoof_ko().ok_or_else(|| {
-        format!(
-            "{AVC_SPOOF_KO} is not loaded and was not found in any enabled module's {MODULE_KO_DIR}/ directory"
-        )
-    })?;
-    match try_load(&ko, "enabled=1") {
-        Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
-            info!("avc_spoof: loaded {}", ko.display());
-            match avc_spoof_status() {
-                Some(true) => Ok(()),
-                Some(false) => write_avc_spoof_param(true),
-                None => Err(format!(
-                    "loaded {} but {AVC_SPOOF_PARAM} is missing",
-                    ko.display()
-                )),
+    if let Some(ko) = find_avc_spoof_ko() {
+        match try_load(&ko, "enabled=1") {
+            Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
+                info!("avc_spoof: loaded {}", ko.display());
+                return match avc_spoof_status() {
+                    Some(true) => Ok(()),
+                    Some(false) => write_avc_spoof_param(true),
+                    None => Err(format!(
+                        "loaded {} but {AVC_SPOOF_PARAM} is missing",
+                        ko.display()
+                    )),
+                };
             }
+            Err(e) => warn!("avc_spoof: failed to load {}: {e}", ko.display()),
         }
-        Err(e) => Err(format!("failed to load {}: {e}", ko.display())),
     }
+    if kpatch_lkm_ready() {
+        control_avc_spoof_kpm(true)?;
+        info!("avc_spoof: enabled through KernelPatch-Next KPM");
+        return Ok(());
+    }
+    Err(format!(
+        "{AVC_SPOOF_KO} is not loaded and no enabled module provides it; alternatively load KernelPatch-Next so the bundled avc_spoof.kpm can be used"
+    ))
 }
 
 /// Restore the persisted AVC spoof setting during post-fs-data.
 pub fn apply_avc_spoof(enable: bool) {
-    if avc_spoof_status().is_none() {
-        if enable {
-            warn!(
-                "avc_spoof: enabled in settings but the kernel module is not loaded; place {AVC_SPOOF_KO} in a module's {MODULE_KO_DIR}/ directory"
-            );
+    if avc_spoof_param_loaded() {
+        match write_avc_spoof_param(enable) {
+            Ok(()) => info!("avc_spoof: {}", if enable { "enabled" } else { "disabled" }),
+            Err(e) => error!("avc_spoof: {e}"),
         }
         return;
     }
-    match write_avc_spoof_param(enable) {
-        Ok(()) => info!("avc_spoof: {}", if enable { "enabled" } else { "disabled" }),
-        Err(e) => error!("avc_spoof: {e}"),
+    if avc_spoof_kpm_loaded() || (enable && kpatch_lkm_ready()) {
+        match control_avc_spoof_kpm(enable) {
+            Ok(()) => info!(
+                "avc_spoof: {} (kpatch kpm)",
+                if enable { "enabled" } else { "disabled" }
+            ),
+            Err(e) => error!("avc_spoof: {e}"),
+        }
+        return;
+    }
+    if enable {
+        warn!(
+            "avc_spoof: enabled in settings but neither {AVC_SPOOF_KO} nor KernelPatch-Next is available"
+        );
     }
 }

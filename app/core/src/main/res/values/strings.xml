@@ -246,5 +246,15 @@
     <string name="settings_experimental_summary">Experimental switches such as AVC log spoof</string>
     <string name="settings_avc_spoof_not_loaded">avc_spoof.ko is not loaded. Put it in kernel/ of an enabled module or load it manually.</string>
     <string name="settings_avc_spoof_failed">Failed to change AVC spoof setting</string>
+    <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
+    <string name="settings_kpatch_lkm_summary">Load the KernelPatch-Next kernel module during post-fs-data</string>
+    <string name="settings_kpatch_lkm_loaded">Loaded (version %1$s)</string>
+    <string name="settings_kpatch_lkm_loaded_unknown">Loaded</string>
+    <string name="settings_kpatch_lkm_not_loaded">Not loaded</string>
+    <string name="settings_kpatch_lkm_candidate">Module file: %1$s</string>
+    <string name="settings_kpatch_lkm_no_candidate">No matching kernelpatch.ko found. Put it in /data/adb/magisk/ or an enabled module\'s kernel/ directory.</string>
+    <string name="settings_kpatch_lkm_kernel">Kernel: %1$s</string>
+    <string name="settings_kpatch_lkm_kpm">KPM modules: %1$d</string>
+    <string name="settings_kpatch_lkm_failed">Failed to change KPatch-Next setting</string>
     <string name="webui_load_failed">WebUI failed to load</string>
 </resources>

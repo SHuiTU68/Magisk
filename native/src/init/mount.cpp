@@ -255,6 +255,11 @@ void MagiskInit::setup_tmp(const char *path) noexcept {
     xmkdir(intl_path("device").data(), 0711);
     xmkdir(intl_path("worker").data(), 0);
 
+    // Compatibility link with the stock Magisk internal directory name.
+    // Tools such as Zygisk Next's magisk_compat expect paths like
+    // "<magisk_tmp>/.magisk/busybox" and "<magisk_tmp>/.magisk/device/socket".
+    xsymlink(get_intlroot(), ".magisk");
+
     // Publish the random name so non-root processes (such as the su client
     // spawned from an app) can find the internal directory without needing
     // to enumerate this 0711 tmpfs root.

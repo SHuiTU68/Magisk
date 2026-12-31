@@ -102,7 +102,7 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 
 `post-fs-data` 阶段会在加载其他 `.ko` 和运行任何模块脚本之前，优先查找并加载 KernelPatch LKM：
 
-1. 查找目录：`/data/adb/kp-next/`、`/data/adb/kp-next/kernel/`，以及每个已启用模块的 `kernel/`
+1. 查找目录：`/data/adb/magisk/kp-next/`、`/data/adb/magisk/`、`/data/adb/magisk/kernel/`（兼容旧目录 `/data/adb/kp-next/`），以及每个已启用模块的 `kernel/`
    （模块带 `disable`/`remove` 或 `kernel/disable` 时跳过）；
 2. 按当前内核选择匹配的构建：从 `uname -r` 解析内核版本，并结合内核 release 字符串中的
    `androidN`（或 `ro.build.version.release`）得到 KMI，例如 `android15-6.6`；
@@ -141,5 +141,5 @@ boot setting: enabled (default)
 
 KPatch-Next-Module-EXP 模块的 `post-fs-data.sh`、`service.sh` 会在模块加载后调用 `kpatch hello` /
 `kpatch event` / `kpatch kpm load`。因为 KernelPatch LKM 在模块脚本执行前就已加载，这些命令无需修改
-即可使用；把对应 KMI 的 `kernelpatch.ko` 放进模块 `kernel/` 目录（或 `/data/adb/kp-next/`）后
-重启即可。`magisk --kp-lkm on/off` 已预留持久化开关，后续可在实验性功能页添加对应 UI 开关。
+即可使用；把对应 KMI 的 `kernelpatch.ko` 放进 `/data/adb/magisk/`（或 `/data/adb/magisk/kp-next/`、模块 `kernel/` 目录）后
+重启即可。也可以在设置 → 实验性功能中直接切换 **KPatch-Next LKM** 开关（等价于 `magisk --kp-lkm on|off`），页面会显示是否已加载、版本、KPM 数量与候选 ko。

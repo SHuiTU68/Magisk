@@ -15,6 +15,12 @@ import com.topjohnwu.magisk.core.R as CoreR
 data class ExperimentalUiState(
     val avcSpoofLoaded: Boolean = false,
     val avcSpoofEnabled: Boolean = false,
+    val kpatchLoaded: Boolean = false,
+    val kpatchEnabled: Boolean = false,
+    val kpatchVersion: String? = null,
+    val kpatchKpmCount: Int? = null,
+    val kpatchCandidate: String? = null,
+    val kpatchKernel: String? = null,
 )
 
 class ExperimentalViewModel : BaseViewModel() {
@@ -32,19 +38,48 @@ class ExperimentalViewModel : BaseViewModel() {
         }
     }
 
+    private fun runMagisk(args: String): List<String> = runCatching {
+        Shell.cmd(args).exec().out
+    }.getOrDefault(emptyList())
+
     private suspend fun queryStatus(): ExperimentalUiState {
-        val output = withContext(Dispatchers.IO) {
-            runCatching {
-                Shell.cmd("magisk --avc-spoof status").exec().out.joinToString("\n")
-            }.getOrDefault("")
+        val (avcOut, kpatchOut) = withContext(Dispatchers.IO) {
+            runMagisk("magisk --avc-spoof status") to
+                runMagisk("magisk --kp-lkm status")
         }
-        val loaded = output.contains("module: loaded")
-        val enabled = if (loaded) {
-            output.contains("module: loaded, enabled")
+
+        val avcLoaded = avcOut.any { it.contains("module: loaded") }
+        val avcEnabled = if (avcLoaded) {
+            avcOut.any { it.contains("module: loaded, enabled") }
         } else {
-            output.contains("boot setting: enabled")
+            avcOut.any { it.contains("boot setting: enabled") }
         }
-        return ExperimentalUiState(avcSpoofLoaded = loaded, avcSpoofEnabled = enabled)
+
+        fun kpatchField(prefix: String): String? =
+            kpatchOut.firstOrNull { it.startsWith(prefix) }?.removePrefix(prefix)?.trim()
+
+        val moduleLine = kpatchField("module: ")
+        val kpatchLoaded = moduleLine?.startsWith("loaded") == true
+        val kpatchVersion = if (kpatchLoaded) {
+            Regex("version\\s+([^)]+)").find(moduleLine.orEmpty())?.groupValues?.getOrNull(1)
+        } else {
+            null
+        }
+        val candidateLine = kpatchField("candidate: ")
+        val candidate = candidateLine?.takeIf { it.isNotEmpty() && !it.startsWith("none") }
+        val bootSetting = kpatchField("boot setting: ") ?: ""
+        val kpatchEnabled = bootSetting.startsWith("enabled")
+
+        return ExperimentalUiState(
+            avcSpoofLoaded = avcLoaded,
+            avcSpoofEnabled = avcEnabled,
+            kpatchLoaded = kpatchLoaded,
+            kpatchEnabled = kpatchEnabled,
+            kpatchVersion = kpatchVersion,
+            kpatchKpmCount = kpatchField("kpm: ")?.toIntOrNull(),
+            kpatchCandidate = candidate,
+            kpatchKernel = kpatchField("kernel: "),
+        )
     }
 
     fun toggleAvcSpoof(enabled: Boolean) {
@@ -57,6 +92,21 @@ class ExperimentalViewModel : BaseViewModel() {
             if (result == null || !result.isSuccess) {
                 _uiState.update { it.copy(avcSpoofEnabled = !enabled) }
                 showToast(CoreR.string.settings_avc_spoof_failed)
+            }
+            _uiState.value = queryStatus()
+        }
+    }
+
+    fun toggleKpatch(enabled: Boolean) {
+        _uiState.update { it.copy(kpatchEnabled = enabled) }
+        viewModelScope.launch {
+            val cmd = if (enabled) "magisk --kp-lkm on" else "magisk --kp-lkm off"
+            val result = withContext(Dispatchers.IO) {
+                runCatching { Shell.cmd(cmd).exec() }.getOrNull()
+            }
+            if (result == null || !result.isSuccess) {
+                _uiState.update { it.copy(kpatchEnabled = !enabled) }
+                showToast(CoreR.string.settings_kpatch_lkm_failed)
             }
             _uiState.value = queryStatus()
         }
