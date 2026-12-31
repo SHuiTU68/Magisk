@@ -39,6 +39,7 @@ mod db;
 #[allow(dead_code)]
 #[path = "../../out/generated/flags.rs"]
 mod flags;
+mod kmod;
 mod logging;
 mod magisk;
 mod module;

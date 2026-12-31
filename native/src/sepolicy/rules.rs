@@ -129,6 +129,9 @@ impl SePolicy {
             // Let init run stuffs
             allow(["init"], [proc], ["process"], all);
 
+            // Allow loading kernel modules (finit_module)
+            allow([proc], ["kernel"], ["system"], ["module_load"]);
+
             // Zygisk rules
             allow(["zygote"], ["zygote"], ["process"], ["execmem"]);
             allow(["zygote"], ["fs_type"], ["filesystem"], ["unmount"]);

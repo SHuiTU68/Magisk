@@ -26,6 +26,7 @@ Options:
    --list                    list all available applets
    --remove-modules [-n]     remove all modules, reboot if -n is not provided
    --install-module ZIP      install a module zip file
+   --load-ko FILE [PARAMS]   load a kernel module (.ko) into the kernel
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -76,6 +77,7 @@ enum MagiskAction {
     Sqlite(Sqlite),
     Path(PathCmd),
     DenyList(DenyList),
+    LoadKo(LoadKo),
     PreInitDevice(PreInitDevice),
 }
 
@@ -178,6 +180,13 @@ struct DenyList {
 }
 
 #[derive(FromArgs)]
+#[argh(subcommand, name = "--load-ko")]
+struct LoadKo {
+    #[argh(positional, greedy)]
+    args: Vec<String>,
+}
+
+#[derive(FromArgs)]
 #[argh(subcommand, name = "--preinit-device")]
 struct PreInitDevice {}
 
@@ -272,6 +281,14 @@ impl MagiskAction {
             }
             DenyList(self::DenyList { mut args }) => {
                 return Ok(denylist_cli(&mut args));
+            }
+            LoadKo(self::LoadKo { args }) => {
+                if args.is_empty() {
+                    eprintln!("Usage: magisk --load-ko FILE [PARAMS...]");
+                    return Ok(1);
+                }
+                let params = args[1..].join(" ");
+                return Ok(crate::kmod::load_ko_manual(&args[0], &params));
             }
             PreInitDevice(_) => {
                 let name = find_preinit_device();
