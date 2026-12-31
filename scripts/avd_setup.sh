@@ -138,6 +138,8 @@ INTL=$(cat /proc/sys/kernel/random/uuid 2>/dev/null | tr -d '-' | cut -c1-10)
 MAGISKINTL=$MAGISKTMP/$INTL
 mkdir -p $MAGISKINTL/device
 mkdir -p $MAGISKINTL/worker
+printf %s "$INTL" > $MAGISKTMP/.n
+chmod 644 $MAGISKTMP/.n
 mount_tmpfs $MAGISKINTL/worker
 mount --make-private $MAGISKINTL/worker
 touch $MAGISKINTL/config

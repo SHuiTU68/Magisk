@@ -52,9 +52,15 @@ open class ShellInit : Shell.Initializer() {
                     // Copy it out of /data to workaround Samsung bullshit
                     shell.newJob().add(
                         "INTL=\"\"",
-                        "for d in \$MAGISKTMP/* \$MAGISKTMP/.magisk \$MAGISKTMP/.tmp; do",
-                        "  if [ -f \"\$d/config\" ] && [ -d \"\$d/device\" ]; then INTL=\"\$d\"; break; fi",
-                        "done",
+                        "if [ -f \"\$MAGISKTMP/.n\" ]; then",
+                        "  INTL=\"\$MAGISKTMP/\$(cat \"\$MAGISKTMP/.n\" 2>/dev/null)\"",
+                        "  [ -d \"\$INTL/device\" ] || INTL=\"\"",
+                        "fi",
+                        "if [ -z \"\$INTL\" ]; then",
+                        "  for d in \$MAGISKTMP/* \$MAGISKTMP/.magisk \$MAGISKTMP/.tmp; do",
+                        "    if [ -f \"\$d/config\" ] && [ -d \"\$d/device\" ]; then INTL=\"\$d\"; break; fi",
+                        "  done",
+                        "fi",
                         "if [ -x \"\$INTL/busybox/busybox\" ]; then",
                         "  cp -af $localBB \"\$INTL/busybox/busybox\"",
                         "  echo \"\$INTL/busybox/busybox\"",

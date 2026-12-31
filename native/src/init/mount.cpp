@@ -255,6 +255,15 @@ void MagiskInit::setup_tmp(const char *path) noexcept {
     xmkdir(intl_path("device").data(), 0711);
     xmkdir(intl_path("worker").data(), 0);
 
+    // Publish the random name so non-root processes (such as the su client
+    // spawned from an app) can find the internal directory without needing
+    // to enumerate this 0711 tmpfs root.
+    if (int fd = xopen(".n", O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644); fd >= 0) {
+        xwrite(fd, g_intlroot.data(), g_intlroot.size());
+        fchmod(fd, 0644);
+        close(fd);
+    }
+
     mount_preinit_dir();
 
     cp_afc(".backup/.magisk", intl_path("config").data());

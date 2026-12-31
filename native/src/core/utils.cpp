@@ -37,6 +37,33 @@ void write_string(int fd, string_view str) {
 // The internal directory name inside the Magisk tmpfs is random per boot.
 // Locate it by looking for the marker layout (config file + device dir) that
 // magiskinit always creates, so nothing depends on a fixed directory name.
+// The random internal directory name is also published in a small readable
+// file at the tmpfs root, because non-root processes (e.g. the su client
+// started by an app) cannot list the 0711 tmpfs root directory.
+static bool read_intlroot_file(const char *base, std::string &name) {
+    char path[PATH_MAX];
+    ssprintf(path, sizeof(path), "%s/.n", base);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    char buf[64];
+    ssize_t len = read(fd, buf, sizeof(buf));
+    close(fd);
+    if (len <= 0 || len >= static_cast<ssize_t>(sizeof(buf)))
+        return false;
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r' || buf[len - 1] == ' '))
+        --len;
+    if (len == 0 || len > 32)
+        return false;
+    for (ssize_t i = 0; i < len; ++i) {
+        char c = buf[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')))
+            return false;
+    }
+    name.assign(buf, static_cast<size_t>(len));
+    return true;
+}
+
 static bool find_intlroot(const char *base, std::string &name) {
     auto dir = xopen_dir(base);
     if (!dir)
@@ -64,7 +91,11 @@ static std::string magisk_intlroot;
 
 const char *get_magisk_tmp() {
     if (magisk_tmp_path == nullptr) {
-        if (find_intlroot("/debug_ramdisk", magisk_intlroot)) {
+        if (read_intlroot_file("/debug_ramdisk", magisk_intlroot)) {
+            magisk_tmp_path = "/debug_ramdisk";
+        } else if (read_intlroot_file("/sbin", magisk_intlroot)) {
+            magisk_tmp_path = "/sbin";
+        } else if (find_intlroot("/debug_ramdisk", magisk_intlroot)) {
             magisk_tmp_path = "/debug_ramdisk";
         } else if (find_intlroot("/sbin", magisk_intlroot)) {
             magisk_tmp_path = "/sbin";

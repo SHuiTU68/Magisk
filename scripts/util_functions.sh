@@ -62,6 +62,14 @@ grep_get_prop() {
 # Locate it by its marker layout, with fallbacks for legacy fixed names.
 get_intl_dir() {
   [ -z "$MAGISKTMP" ] && return 0
+  local name
+  if [ -f "$MAGISKTMP/.n" ]; then
+    name=$(cat "$MAGISKTMP/.n" 2>/dev/null)
+    if [ -n "$name" ] && [ -f "$MAGISKTMP/$name/config" ] && [ -d "$MAGISKTMP/$name/device" ]; then
+      echo "$MAGISKTMP/$name"
+      return 0
+    fi
+  fi
   local d
   for d in "$MAGISKTMP"/* "$MAGISKTMP"/.magisk "$MAGISKTMP"/.tmp; do
     if [ -f "$d/config" ] && [ -d "$d/device" ]; then

@@ -59,9 +59,13 @@ mount 表），这超出了 Magisk 自身的能力范围。
   开机生成的名称；`magiskd`、`su`、`magisk` CLI 等新进程通过 `get_magisk_tmp()` /
   `get_intlroot()`（`native/src/core/utils.cpp`）扫描 `/debug_ramdisk`、`/sbin` 下
   「包含 `config` 文件与 `device` 目录」的子目录来定位随机内部目录。
+- 名称发布文件：Magisk tmpfs 根（`/debug_ramdisk` 或 `/sbin`）下有一个内容仅为随机目录名
+  的只读文件 `.n`。非 root 进程（例如 App 以应用 uid 启动的 `su` 客户端）无法列举权限为
+  0711 的 tmpfs 根目录，因此优先读取 `/debug_ramdisk/.n` 获取名称；root 进程同时保留
+  扫描目录的回退方式。
 - 脚本与 App（`scripts/util_functions.sh`、`scripts/app_functions.sh`、
-  `ShellInit.kt`）通过 `get_intl_dir()` / shell 遍历做同样的动态查找；`avd_setup.sh`
-  也会自行生成随机目录名。
+  `ShellInit.kt`）通过 `get_intl_dir()` / shell 遍历做同样的动态查找（同样优先读取 `.n`）；
+  `avd_setup.sh` 也会自行生成随机目录名并写入 `.n`。
 - DenyList 的 `revert_unmount()` 不再依赖 `source == "magisk"` 或固定目录名来识别 Magisk
   挂载，而是按挂载结构判断（`root` 位于 `/adb/modules`、挂载点位于 Magisk tmpfs 目录下、
   或 Magisk 在真实分区路径上创建的 tmpfs 骨架）。这属于纯用户态降低特征，不能让挂载痕迹
