@@ -225,35 +225,61 @@ pub fn find_preinit_device() -> String {
         .to_string()
 }
 
+// Real read-only partition paths that modules can overlay. Magisk mirrors
+// directories it has to augment for by mount a tmpfs skeleton onto them.
+fn is_real_partition_path(target: &str) -> bool {
+    const PARTITIONS: [&str; 4] = ["/system", "/vendor", "/product", "/system_ext"];
+    PARTITIONS.iter().any(|p| {
+        target == *p || (target.starts_with(p) && target.as_bytes().get(p.len()) == Some(&b'/'))
+    })
+}
+
+fn is_under(path: &str, prefix: &str) -> bool {
+    path == prefix || (path.starts_with(prefix) && path.as_bytes().get(prefix.len()) == Some(&b'/'))
+}
+
+// Identify every mount that Magisk itself created. The tmpfs device name and
+// internal directory are intentionally generic, so match on structure instead
+// of an obvious "magisk" string:
+//  - bind mounts of module content / the module mount point (root is inside
+//    /data/adb/modules)
+//  - anything mounted inside the Magisk tmpfs directory
+//  - tmpfs skeleton directories Magisk moved onto real partition paths
+fn is_magisk_mount(info: &MountInfo) -> bool {
+    if info.root.starts_with("/adb/modules") {
+        return true;
+    }
+    let tmp = get_magisk_tmp().as_str();
+    if !tmp.is_empty() && is_under(&info.target, tmp) {
+        return true;
+    }
+    info.fs_type == "tmpfs"
+        && info.root == info.target
+        && info.root != "/"
+        && is_real_partition_path(&info.target)
+}
+
 // Directories where Magisk injects its own runtime (su, magisk, resetprop,
 // zygisk libraries). Their mounts must still be unmounted for denylisted apps.
 fn is_magisk_runtime_dir(target: &str) -> bool {
     let dir = target.rsplit('/').next().unwrap_or(target);
-    matches!(
-        dir,
-        "bin" | "xbin" | "sbin" | "lib" | "lib64" | "vendor_bin" | "vendor_lib"
-    ) || target.starts_with("/system/bin/")
-        || target.starts_with("/system/xbin/")
-        || target.starts_with("/system/lib")
+    matches!(dir, "bin" | "xbin" | "sbin" | "lib" | "lib64")
         || target.starts_with("/vendor/bin")
         || target.starts_with("/vendor/lib")
 }
 
 // Mount records that only carry module content (the files provided by
 // installed modules: fonts, overlays, apps, media, configs, ...). These are
-// kept mounted for denylisted apps so that modules keep working there; only
-// Magisk's own runtime mounts are removed. Keeping them mounted means the
-// mount table of denylisted apps still contains these entries; hiding the
-// records themselves would require kernel support (VFS level), which Magisk,
-// as a userspace solution, does not have.
-fn keep_module_mount(info: &base::MountInfo) -> bool {
-    if info.root.starts_with("/.magisk/modules") || info.root.starts_with("/adb/modules") {
-        // A bind mount of a module file/directory.
+// kept mounted for denylisted apps so that themes/fonts keep working there;
+// only Magisk's own runtime mounts are removed.
+fn keep_module_mount(info: &MountInfo) -> bool {
+    if is_magisk_runtime_dir(&info.target) {
+        return false;
+    }
+    if info.root.starts_with("/adb/modules") {
         return true;
     }
-    info.source == "magisk"
-        && info.root.starts_with("/.magisk/worker")
-        && !is_magisk_runtime_dir(&info.target)
+    info.fs_type == "tmpfs" && info.root == info.target && is_real_partition_path(&info.target)
 }
 
 pub fn revert_unmount(pid: i32) {
@@ -269,13 +295,14 @@ pub fn revert_unmount(pid: i32) {
     // Unmount Magisk tmpfs and mounts from module files. Module content
     // mounts stay in place so themes/fonts keep working in denylisted apps.
     for info in parse_mount_info("self") {
-        if info.source == "magisk" || info.root.starts_with("/adb/modules") {
-            if keep_module_mount(&info) {
-                debug!("denylist: keeping module mount ({})", info.target);
-                continue;
-            }
-            targets.push(info.target);
+        if !is_magisk_mount(&info) {
+            continue;
         }
+        if keep_module_mount(&info) {
+            debug!("denylist: keeping module mount ({})", info.target);
+            continue;
+        }
+        targets.push(info.target);
     }
 
     if targets.is_empty() {

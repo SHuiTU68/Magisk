@@ -775,6 +775,11 @@ fn collect_modules(zygisk_enabled: bool, open_zygisk: bool) -> Vec<ModuleInfo> {
     })
     .log_ok();
 
+    // Directory read order is filesystem dependent; sort by module id so that
+    // module collection, script execution and file precedence (the first
+    // module providing a file wins) are deterministic across boots.
+    modules.sort_by(|a, b| a.name.cmp(&b.name));
+
     if zygisk_enabled && open_zygisk {
         let mut use_memfd = true;
         let mut convert_to_memfd = |fd: i32| -> i32 {

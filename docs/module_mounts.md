@@ -16,8 +16,8 @@ Magisk，过去会在这些应用启动时把它们命名空间里的所有 Magi
 
 | 挂载类型 | 判据 | 对 DenyList 应用 |
 |---|---|---|
-| 模块内容挂载 | `root` 以 `/.magisk/modules`（或旧的 `/adb/modules`）开头 | **保留** |
-| 模块目录 tmpfs 骨架 | `source == "magisk"` 且 `root` 以 `/.magisk/worker` 开头，目标目录不是运行时目录 | **保留** |
+| 模块内容挂载 | `root` 以 `/adb/modules` 开头（模块目录绑定挂载） | **保留** |
+| 模块目录 tmpfs 骨架 | `fs_type == "tmpfs"` 且 `root == target`（真实分区路径上的 tmpfs 骨架），目标目录不是运行时目录 | **保留** |
 | Magisk 运行时挂载 | 目标位于 `bin`、`xbin`、`sbin`、`lib`、`lib64` 等目录 | **卸载** |
 
 也就是说，被排除的应用仍能看到主题、字体、overlay 等模块内容，同时 `su`、`magisk`、
@@ -32,6 +32,28 @@ mount，因此 mount 表天然干净、排除与否都一致）发生在内核�
 用户态做不到「无挂载 + 排除应用也有模块内容」两者兼得。
 
 因此当前实现是纯用户态能得到的最接近结果：**保留模块内容挂载，只卸载 Magisk 本体挂载**。
-代价是被排除应用的 mountinfo 里仍会有模块内容的挂载记录（`source=magisk`）。若需要连这些
+代价是被排除应用的 mountinfo 里仍会有模块内容的挂载记录。若需要连这些
 记录也彻底消失，只能改用内核模块方案（例如 `magisk_vfs.ko` 做路径重定向，或内核过滤
 mount 表），这超出了 Magisk 自身的能力范围。
+
+## magic mount 的两项改进
+
+### 1. 模块覆盖顺序确定性
+
+`native/src/core/module.rs` 的 `collect_modules()` 现在会按模块目录名（模块 ID）排序后再
+进入后续流程：模块脚本执行顺序、以及多个模块提供同一文件时由哪个模块生效（**模块名排在
+前面的模块优先**）不再依赖文件系统的 readdir 顺序，重启后结果一致。
+
+### 2. 挂载特征去 magisk 化
+
+挂载表里的明显 `magisk` 字样已去掉：
+
+| 之前 | 现在 |
+|---|---|
+| 主 tmpfs、worker tmpfs 的挂载源名 `magisk` | `tmpfs`（与系统普通 tmpfs 一致） |
+| 内部目录 `/.magisk`（出现在 mountinfo 的 root 字段） | `/.tmp` |
+
+DenyList 的 `revert_unmount()` 不再依赖 `source == "magisk"` 来识别 Magisk 挂载，而是按
+挂载结构判断（`root` 位于 `/data/adb/modules`、挂载点位于 Magisk tmpfs 目录下、或
+Magisk 在真实分区路径上创建的 tmpfs 骨架）。这属于纯用户态降低特征，不能让挂载痕迹
+完全消失。

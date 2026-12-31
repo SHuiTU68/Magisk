@@ -8,7 +8,7 @@
 #define MAGISKDB        SECURE_DIR "/magisk.db"
 
 // tmpfs paths
-#define INTLROOT      ".magisk"
+#define INTLROOT      ".tmp"
 #define MIRRDIR       INTLROOT "/mirror"
 #define PREINITMIRR   INTLROOT "/preinit"
 #define DEVICEDIR     INTLROOT "/device"
