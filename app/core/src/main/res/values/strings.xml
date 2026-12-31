@@ -246,4 +246,5 @@
     <string name="settings_experimental_summary">Experimental switches such as AVC log spoof</string>
     <string name="settings_avc_spoof_not_loaded">avc_spoof.ko is not loaded. Put it in kernel/ of an enabled module or load it manually.</string>
     <string name="settings_avc_spoof_failed">Failed to change AVC spoof setting</string>
+    <string name="webui_load_failed">WebUI failed to load</string>
 </resources>

@@ -246,4 +246,5 @@
     <string name="settings_experimental_summary">存放 AVC 日志伪装等实验性开关</string>
     <string name="settings_avc_spoof_not_loaded">avc_spoof.ko 未加载：请把它放入已启用模块的 kernel/ 目录，或手动加载</string>
     <string name="settings_avc_spoof_failed">修改 AVC 伪装设置失败</string>
+    <string name="webui_load_failed">WebUI 加载失败</string>
 </resources>

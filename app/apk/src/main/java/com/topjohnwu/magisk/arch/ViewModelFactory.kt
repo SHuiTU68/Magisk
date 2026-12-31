@@ -12,6 +12,7 @@ import com.topjohnwu.magisk.ui.install.InstallViewModel
 import com.topjohnwu.magisk.ui.log.LogViewModel
 import com.topjohnwu.magisk.ui.module.ActionViewModel
 import com.topjohnwu.magisk.ui.module.ModuleViewModel
+import com.topjohnwu.magisk.ui.settings.ExperimentalViewModel
 import com.topjohnwu.magisk.ui.settings.SettingsViewModel
 import com.topjohnwu.magisk.ui.superuser.SuperuserGrantViewModel
 import com.topjohnwu.magisk.ui.superuser.SuperuserViewModel
@@ -27,4 +28,5 @@ val VMFactory: ViewModelProvider.Factory = viewModelFactory {
     initializer { ActionViewModel(createSavedStateHandle()) }
     initializer { ModuleViewModel() }
     initializer { SettingsViewModel() }
+    initializer { ExperimentalViewModel() }
 }

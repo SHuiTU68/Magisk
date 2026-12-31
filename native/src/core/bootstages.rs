@@ -153,8 +153,10 @@ impl MagiskD {
         }
 
         // Load kernel modules before running any module scripts so that
-        // boot scripts and early services can use them.
-        crate::kmod::load_kernel_modules();
+        // boot scripts and early services can use them. KernelPatch LKM is
+        // enabled by default unless explicitly turned off in the database.
+        let kpatch_enabled = self.get_db_setting(DbEntryKey::KpatchLkm) != 0;
+        crate::kmod::load_kernel_modules(kpatch_enabled);
         match self.get_db_setting(DbEntryKey::AvcSpoof) {
             1 => crate::kmod::apply_avc_spoof(true),
             0 => crate::kmod::apply_avc_spoof(false),

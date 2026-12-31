@@ -3,26 +3,27 @@ package com.topjohnwu.magisk.ui.webui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.os.Build
-import android.os.Handler
-import android.os.Looper
-import android.webkit.JavascriptInterface
+import android.graphics.Color
+import android.net.Uri
+import android.view.ViewGroup
+import android.webkit.ConsoleMessage
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Toast
+import android.widget.FrameLayout
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -31,12 +32,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.activity.compose.LocalActivity
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -51,11 +56,49 @@ import java.io.ByteArrayInputStream
 import java.util.Locale
 import com.topjohnwu.magisk.core.R as CoreR
 
-private const val WEBUI_HOST = "magisk.local"
+// KernelSU uses the same virtual origin for module WebUIs. Using the same host
+// keeps pages that hardcode origin checks or /internal/* resources compatible.
+private const val WEBUI_HOST = "mui.kernelsu.org"
 private const val WEBUI_START_URL = "https://$WEBUI_HOST/index.html"
 
+/** Window safe area insets exposed to module pages through /internal/insets.css. */
+private class WebUiState {
+    @Volatile var top = 0
+    @Volatile var bottom = 0
+    @Volatile var left = 0
+    @Volatile var right = 0
+    @Volatile var insetsEnabled = false
+
+    // Invoked when a page starts using /internal/insets.css so the native
+    // container can stop padding itself and draw edge-to-edge.
+    @Volatile var onInsetsEnabled: (() -> Unit)? = null
+
+    fun enableInsets() {
+        if (!insetsEnabled) {
+            insetsEnabled = true
+            onInsetsEnabled?.invoke()
+        }
+    }
+
+    fun css(): String = buildString {
+        appendLine(":root {")
+        appendLine("\t--safe-area-inset-top: ${top}px;")
+        appendLine("\t--safe-area-inset-right: ${right}px;")
+        appendLine("\t--safe-area-inset-bottom: ${bottom}px;")
+        appendLine("\t--safe-area-inset-left: ${left}px;")
+        appendLine("\t--window-inset-top: var(--safe-area-inset-top, 0px);")
+        appendLine("\t--window-inset-bottom: var(--safe-area-inset-bottom, 0px);")
+        appendLine("\t--window-inset-left: var(--safe-area-inset-left, 0px);")
+        appendLine("\t--window-inset-right: var(--safe-area-inset-right, 0px);")
+        appendLine("\t--f7-safe-area-top: var(--window-inset-top, 0px) !important;")
+        appendLine("\t--f7-safe-area-bottom: var(--window-inset-bottom, 0px) !important;")
+        appendLine("\t--f7-safe-area-left: var(--window-inset-left, 0px) !important;")
+        appendLine("\t--f7-safe-area-right: var(--window-inset-right, 0px) !important;")
+        append("}")
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WebUiScreen(
     key: Route.WebUi,
@@ -65,18 +108,42 @@ fun WebUiScreen(
     val context = LocalContext.current
     val activity = LocalActivity.current
     val currentOnBack by rememberUpdatedState(onBack)
-    var fullScreen by remember { mutableStateOf(false) }
+    val density = LocalDensity.current.density
+    val colorScheme = MaterialTheme.colorScheme
+    val surfaceColor = colorScheme.surface
+    val surfaceArgb = surfaceColor.toArgb()
+    val colorsCss = remember(colorScheme) { buildColorsCss(colorScheme) }
+    val moduleInfoJson = remember(key) { buildModuleInfoJson(key) }
 
+    var fullScreen by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    val state = remember(key) { WebUiState() }
+
+    val container = remember {
+        FrameLayout(context).apply {
+            setBackgroundColor(surfaceArgb)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
+    }
     val webView = remember {
         WebView(context).apply {
+            setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.javaScriptCanOpenWindowsAutomatically = true
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            settings.setSupportZoom(false)
+            settings.builtInZoomControls = false
+            settings.displayZoomControls = false
+            settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
         }
     }
-    val moduleInfoJson = remember(key) { buildModuleInfoJson(key) }
     val bridge = remember(webView, moduleInfoJson) {
         WebUiBridge(
             context = context,
@@ -84,10 +151,41 @@ fun WebUiScreen(
             moduleInfoJson = moduleInfoJson,
             onFullScreen = { fullScreen = it },
             onExit = { currentOnBack() },
+            onRequestInsets = { state.enableInsets() },
         )
     }
 
     DisposableEffect(webView, key.dir) {
+        state.onInsetsEnabled = {
+            container.post {
+                if (state.insetsEnabled) container.setPadding(0, 0, 0, 0)
+                container.requestApplyInsets()
+            }
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(container) { view, windowInsets ->
+            val bars = windowInsets.getInsets(WindowInsetsCompat.Type.systemBars())
+            state.top = (bars.top / density).toInt()
+            state.right = (bars.right / density).toInt()
+            state.bottom = (bars.bottom / density).toInt()
+            state.left = (bars.left / density).toInt()
+            if (state.insetsEnabled) {
+                view.setPadding(0, 0, 0, 0)
+            } else {
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            }
+            WindowInsetsCompat.CONSUMED
+        }
+        if (webView.parent == null) {
+            container.addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                ),
+            )
+        }
+        webView.removeJavascriptInterface("ksu")
+        webView.removeJavascriptInterface("magisk")
         webView.addJavascriptInterface(bridge, "ksu")
         webView.addJavascriptInterface(bridge, "magisk")
         webView.webViewClient = object : WebViewClient() {
@@ -96,8 +194,17 @@ fun WebUiScreen(
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
                 val url = request?.url ?: return null
-                if (!url.host.equals(WEBUI_HOST, ignoreCase = true)) return null
-                return serveWebroot(key.dir, url.path ?: "/")
+                if (!url.scheme.equals("https", ignoreCase = true) ||
+                    !url.host.equals(WEBUI_HOST, ignoreCase = true)
+                ) {
+                    return null
+                }
+                return serveWebroot(
+                    moduleDir = key.dir,
+                    path = url.path ?: "/",
+                    state = state,
+                    colorsCss = colorsCss,
+                )
             }
 
             override fun shouldOverrideUrlLoading(
@@ -115,15 +222,36 @@ fun WebUiScreen(
                 }
             }
 
+            override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                loadError = null
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                Timber.tag("WebUI").d("page finished: %s", url ?: "")
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?,
+            ) {
+                if (request?.isForMainFrame == true) {
+                    val desc = error?.description?.toString() ?: "unknown error"
+                    Timber.tag("WebUI").w("page error: %s", desc)
+                    loadError = desc
+                }
+            }
         }
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+            override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
                 Timber.tag("WebUI").d("%s", msg?.message() ?: "")
                 return true
             }
         }
         webView.loadUrl(WEBUI_START_URL)
+        container.post { container.requestApplyInsets() }
         onDispose {
+            state.onInsetsEnabled = null
             webView.removeJavascriptInterface("ksu")
             webView.removeJavascriptInterface("magisk")
             webView.stopLoading()
@@ -154,6 +282,7 @@ fun WebUiScreen(
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+        container.requestApplyInsets()
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -164,36 +293,36 @@ fun WebUiScreen(
         }
     }
 
-    Scaffold(
-        modifier = modifier,
-        topBar = {
-            if (!fullScreen) {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = key.name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(CoreR.string.back),
-                            )
-                        }
-                    },
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(surfaceColor),
+    ) {
+        AndroidView(
+            factory = { container },
+            modifier = Modifier.fillMaxSize(),
+        )
+        val error = loadError
+        if (error != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = stringResource(CoreR.string.webui_load_failed),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    text = error,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
-    ) { padding ->
-        AndroidView(
-            factory = { webView },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-        )
     }
 }
 
@@ -218,11 +347,38 @@ private fun buildModuleInfoJson(key: Route.WebUi): String {
     }.toString()
 }
 
-private fun serveWebroot(moduleDir: String, path: String): WebResourceResponse {
-    val rel = path.removePrefix("/").ifEmpty { "index.html" }
+private fun corsHeaders(): MutableMap<String, String> = mutableMapOf(
+    "Access-Control-Allow-Origin" to "*",
+    "Cache-Control" to "no-store",
+)
+
+private fun serveWebroot(
+    moduleDir: String,
+    path: String,
+    state: WebUiState,
+    colorsCss: String,
+): WebResourceResponse {
+    val decoded = Uri.decode(path).ifEmpty { "/" }
+    val rel = decoded.removePrefix("/").ifEmpty { "index.html" }
     if (rel.indexOf('\u0000') >= 0 || rel.split('/').any { it == ".." }) {
         return notFound()
     }
+
+    // KernelSU/APatch internal virtual resources used by module WebUIs.
+    when (rel) {
+        "internal/insets.css" -> {
+            state.enableInsets()
+            return textResponse("text/css", state.css())
+        }
+        "internal/colors.css" -> {
+            return textResponse("text/css", colorsCss)
+        }
+        "internal/insets.js" -> {
+            state.enableInsets()
+            return textResponse("application/javascript", internalInsetsJs(state))
+        }
+    }
+
     return try {
         val base = "${Const.MODULE_PATH}/$moduleDir/webroot"
         var file = RootUtils.fs.getFile("$base/$rel")
@@ -231,20 +387,53 @@ private fun serveWebroot(moduleDir: String, path: String): WebResourceResponse {
         }
         if (!file.isFile) return notFound()
         val mime = mimeTypeFor(rel)
+        val headers = corsHeaders()
         val encoding = if (isTextMime(mime)) "utf-8" else null
-        WebResourceResponse(mime, encoding, file.newInputStream())
+        val len = file.length()
+        if (len in 1..(32L * 1024 * 1024)) {
+            // Buffer small assets so the WebView never depends on the root
+            // service pipe stream staying alive while it parses the response.
+            val data = file.newInputStream().use { it.readBytes() }
+            headers["Content-Length"] = data.size.toString()
+            WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(data))
+        } else {
+            WebResourceResponse(mime, encoding, 200, "OK", headers, file.newInputStream())
+        }
     } catch (e: Exception) {
-        Timber.w(e)
+        Timber.tag("WebUI").w(e)
         notFound()
     }
 }
+
+private fun internalInsetsJs(state: WebUiState): String = buildString {
+    append("(function(){var s=document.documentElement.style;")
+    append("s.setProperty('--safe-area-inset-top','${state.top}px');")
+    append("s.setProperty('--safe-area-inset-right','${state.right}px');")
+    append("s.setProperty('--safe-area-inset-bottom','${state.bottom}px');")
+    append("s.setProperty('--safe-area-inset-left','${state.left}px');")
+    append("s.setProperty('--window-inset-top','${state.top}px');")
+    append("s.setProperty('--window-inset-right','${state.right}px');")
+    append("s.setProperty('--window-inset-bottom','${state.bottom}px');")
+    append("s.setProperty('--window-inset-left','${state.left}px');")
+    append("})();")
+}
+
+private fun textResponse(mime: String, body: String): WebResourceResponse =
+    WebResourceResponse(
+        mime,
+        "utf-8",
+        200,
+        "OK",
+        corsHeaders(),
+        ByteArrayInputStream(body.toByteArray(Charsets.UTF_8)),
+    )
 
 private fun notFound(): WebResourceResponse = WebResourceResponse(
     "text/plain",
     "utf-8",
     404,
     "Not Found",
-    mapOf("Cache-Control" to "no-store"),
+    corsHeaders(),
     ByteArrayInputStream("Not Found".toByteArray()),
 )
 
@@ -279,5 +468,65 @@ private fun mimeTypeFor(path: String): String {
         "mp4" -> "video/mp4"
         "webm" -> "video/webm"
         else -> java.net.URLConnection.guessContentTypeFromName(path) ?: "application/octet-stream"
+    }
+}
+
+private fun buildColorsCss(scheme: ColorScheme): String {
+    fun androidx.compose.ui.graphics.Color.hex(): String =
+        String.format("#%06X", 0xFFFFFF and toArgb())
+
+    val colors = linkedMapOf(
+        "primary" to scheme.primary,
+        "onPrimary" to scheme.onPrimary,
+        "primaryContainer" to scheme.primaryContainer,
+        "onPrimaryContainer" to scheme.onPrimaryContainer,
+        "inversePrimary" to scheme.inversePrimary,
+        "secondary" to scheme.secondary,
+        "onSecondary" to scheme.onSecondary,
+        "secondaryContainer" to scheme.secondaryContainer,
+        "onSecondaryContainer" to scheme.onSecondaryContainer,
+        "tertiary" to scheme.tertiary,
+        "onTertiary" to scheme.onTertiary,
+        "tertiaryContainer" to scheme.tertiaryContainer,
+        "onTertiaryContainer" to scheme.onTertiaryContainer,
+        "background" to scheme.background,
+        "onBackground" to scheme.onBackground,
+        "surface" to scheme.surface,
+        "tonalSurface" to scheme.surfaceContainerLow,
+        "onSurface" to scheme.onSurface,
+        "surfaceVariant" to scheme.surfaceVariant,
+        "onSurfaceVariant" to scheme.onSurfaceVariant,
+        "surfaceTint" to scheme.surfaceTint,
+        "inverseSurface" to scheme.inverseSurface,
+        "inverseOnSurface" to scheme.inverseOnSurface,
+        "error" to scheme.error,
+        "onError" to scheme.onError,
+        "errorContainer" to scheme.errorContainer,
+        "onErrorContainer" to scheme.onErrorContainer,
+        "outline" to scheme.outline,
+        "outlineVariant" to scheme.outlineVariant,
+        "scrim" to scheme.scrim,
+        "surfaceBright" to scheme.surfaceBright,
+        "surfaceDim" to scheme.surfaceDim,
+        "surfaceContainer" to scheme.surfaceContainer,
+        "surfaceContainerHigh" to scheme.surfaceContainerHigh,
+        "surfaceContainerHighest" to scheme.surfaceContainerHighest,
+        "surfaceContainerLow" to scheme.surfaceContainerLow,
+        "surfaceContainerLowest" to scheme.surfaceContainerLowest,
+        "filledTonalButtonContentColor" to scheme.onPrimaryContainer,
+        "filledTonalButtonContainerColor" to scheme.secondaryContainer,
+        "filledTonalButtonDisabledContentColor" to scheme.onSurfaceVariant,
+        "filledTonalButtonDisabledContainerColor" to scheme.surfaceVariant,
+        "filledCardContentColor" to scheme.onPrimaryContainer,
+        "filledCardContainerColor" to scheme.primaryContainer,
+        "filledCardDisabledContentColor" to scheme.onSurfaceVariant,
+        "filledCardDisabledContainerColor" to scheme.surfaceVariant,
+    )
+    return buildString {
+        append(":root {\n")
+        for ((name, color) in colors) {
+            append("  --").append(name).append(": ").append(color.hex()).append(";\n")
+        }
+        append("}\n")
     }
 }

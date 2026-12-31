@@ -29,6 +29,7 @@ class WebUiBridge(
     private val moduleInfoJson: String,
     private val onFullScreen: (Boolean) -> Unit,
     private val onExit: () -> Unit,
+    private val onRequestInsets: () -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -110,17 +111,21 @@ class WebUiBridge(
 
     @JavascriptInterface
     fun exec(cmd: String, options: String?, callbackFunc: String) {
-        val result = runShell(buildCommand(cmd, options))
-        val js = "(function(){try{var cb=window[" + JSONObject.quote(callbackFunc) +
-            "];if(typeof cb==='function'){cb(" + result.code + "," +
-            JSONObject.quote(result.stdout) + "," + JSONObject.quote(result.stderr) +
-            ");}}catch(e){console.error(e);}})();"
-        evaluateJs(js)
+        // Run asynchronously so a slow root shell never blocks the WebView's
+        // JS thread (which would leave the page stuck on a blank frame).
+        Thread {
+            val result = runShell(buildCommand(cmd, options))
+            val js = "(function(){try{var cb=window[" + JSONObject.quote(callbackFunc) +
+                "];if(typeof cb==='function'){cb(" + result.code + "," +
+                JSONObject.quote(result.stdout) + "," + JSONObject.quote(result.stderr) +
+                ");}}catch(e){console.error(e);}})();"
+            evaluateJs(js)
+        }.start()
     }
 
     @JavascriptInterface
-    fun spawn(command: String, args: String, options: String?, callbackFunc: String) {
-        val finalCommand = buildSpawnCommand(buildCommand(command, options), args)
+    fun spawn(command: String, args: String?, options: String?, callbackFunc: String) {
+        val finalCommand = buildSpawnCommand(buildCommand(command, options), args ?: "")
         Thread {
             val result = runShell(finalCommand)
             val name = JSONObject.quote(callbackFunc)
@@ -156,12 +161,14 @@ class WebUiBridge(
 
     @JavascriptInterface
     fun enableEdgeToEdge(enable: Boolean) {
-        // Our WebUI is already edge-to-edge inside the Compose Scaffold.
+        // The WebUI already draws edge-to-edge; module pages opt in to
+        // safe-area variables by loading /internal/insets.css or calling
+        // enableInsets(true).
     }
 
     @JavascriptInterface
     fun enableInsets(enable: Boolean) {
-        // Compatibility alias for older modules.
+        if (enable) mainHandler.post { onRequestInsets() }
     }
 
     @JavascriptInterface
@@ -226,9 +233,9 @@ class WebUiBridge(
 
     @SuppressLint("QueryPermissionsNeeded")
     @JavascriptInterface
-    fun listPackages(type: String): String {
+    fun listPackages(type: String?): String {
         val pm = context.packageManager
-        val want = type.lowercase(Locale.ROOT)
+        val want = (type ?: "").lowercase(Locale.ROOT)
         val names = pm.getInstalledApplications(0)
             .filter { app ->
                 val system = (app.flags and ApplicationInfo.FLAG_SYSTEM) != 0

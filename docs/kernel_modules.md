@@ -90,3 +90,56 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 ## 8. 配套模块：AVC 日志伪装
 
 仓库在 `tools/avc_spoof/` 提供一个示例内核模块 `avc_spoof.ko`（源码 + Kbuild Makefile + 编译脚本），用于把 Magisk 域的 SELinux AVC 拒绝日志改写为 `priv_app`。把它放入某个 Magisk 模块的 `kernel/` 目录即可被本加载器自动加载，并通过 `magisk --avc-spoof on|off|status` 或 Magisk App 设置页开关控制，详见 [avc_spoof.md](avc_spoof.md)。
+
+
+## 9. KernelPatch（KPatch-Next）LKM 模式
+
+本加载器额外支持 [KPatch-Next-EXP](https://github.com/741afb7/KPatch-Next-EXP) 的实验性 LKM 后端
+`kernelpatch.ko`：它通过 syscall 45 提供 root-only supercall 和 KPM 运行时，加载后 KPatch-Next 模块
+的 `kpatch` 工具、KPM 加载以及 `service.sh` / `status.sh` 都可以直接工作。
+
+### 自动加载
+
+`post-fs-data` 阶段会在加载其他 `.ko` 和运行任何模块脚本之前，优先查找并加载 KernelPatch LKM：
+
+1. 查找目录：`/data/adb/kp-next/`、`/data/adb/kp-next/kernel/`，以及每个已启用模块的 `kernel/`
+   （模块带 `disable`/`remove` 或 `kernel/disable` 时跳过）；
+2. 按当前内核选择匹配的构建：从 `uname -r` 解析内核版本，并结合内核 release 字符串中的
+   `androidN`（或 `ro.build.version.release`）得到 KMI，例如 `android15-6.6`；
+3. 优先级：`<kmi>_kernelpatch.ko`（KPatch-Next-EXP Release 的 `kernelpatch.ko` 资产，如
+   `android15-6.6_kernelpatch.ko`，需自行重命名去掉 KMI 前缀或保留均可）最高，其次
+   `kernelpatch.ko`、仅匹配大版本号或 Android 版本的 `*kernelpatch*.ko`；将 KMI 构建改成
+   `kernelpatch.ko` 直接放入任一启用模块的 `kernel/` 目录也可以；
+4. 通用加载器会跳过文件名含 `kernelpatch` 的 `.ko`，统一由上述逻辑处理。
+
+`kernelpatch.ko` 必须由用户自行按设备内核 / KMI 编译（或取用 KPatch-Next-EXP 对应 KMI 的 Release
+产物），并满足内核模块签名与 `CONFIG_MODULES` 要求；LKM 目前仅支持 arm64。
+
+### 开关与命令行
+
+设置保存在 Magisk 数据库的 `kpatch_lkm` 键中，默认开启（`-1` / `1`），设为 `0` 后开机不再自动加载：
+
+```bash
+magisk --kp-lkm status            # 查看是否已加载、版本、KPM 数量、检测到的 KMI 与候选 ko
+magisk --kp-lkm load              # 手动加载自动检测到的 kernelpatch.ko
+magisk --kp-lkm load /path/to/kernelpatch.ko
+magisk --kp-lkm on                # 持久化开启并立即尝试加载
+magisk --kp-lkm off               # 持久化关闭（下次开机生效，已加载的模块本次开机保持）
+```
+
+无参调用 `magisk --kp-lkm status` 时输出示例：
+
+```text
+module: loaded (version 0.13.16)
+kpm: 0
+kernel: 6.6.30-android15-8-g... (kmi: android15-6.6)
+candidate: /data/adb/modules/KPatch-Next/kernel/android15-6.6_kernelpatch.ko
+boot setting: enabled (default)
+```
+
+### 模块脚本衔接
+
+KPatch-Next-Module-EXP 模块的 `post-fs-data.sh`、`service.sh` 会在模块加载后调用 `kpatch hello` /
+`kpatch event` / `kpatch kpm load`。因为 KernelPatch LKM 在模块脚本执行前就已加载，这些命令无需修改
+即可使用；把对应 KMI 的 `kernelpatch.ko` 放进模块 `kernel/` 目录（或 `/data/adb/kp-next/`）后
+重启即可。`magisk --kp-lkm on/off` 已预留持久化开关，后续可在实验性功能页添加对应 UI 开关。

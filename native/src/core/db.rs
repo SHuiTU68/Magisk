@@ -88,6 +88,7 @@ impl DbEntryKey {
             DbEntryKey::ZygiskConfig => "zygisk",
             DbEntryKey::BootloopCount => "bootloop",
             DbEntryKey::AvcSpoof => "avc_spoof",
+            DbEntryKey::KpatchLkm => "kpatch_lkm",
             _ => "",
         }
     }
@@ -244,6 +245,7 @@ impl MagiskD {
             DbEntryKey::ZygiskConfig => self.is_emulator as i32,
             DbEntryKey::BootloopCount => 0,
             DbEntryKey::AvcSpoof => -1,
+            DbEntryKey::KpatchLkm => -1,
             _ => -1,
         };
         let mut func = |_: &[String], values: &DbValues| {
