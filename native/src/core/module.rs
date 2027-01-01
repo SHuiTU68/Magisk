@@ -532,6 +532,14 @@ const OVERLAY_SKIP_ROOTS: [&str; 5] = [
 const OVERLAY_DATA_STAGING_BASE: &str = "/data/adb/.magisk_overlay";
 static OVERLAY_DATA_CLEANED: AtomicBool = AtomicBool::new(false);
 
+fn cleanup_overlay_data_staging() {
+    if !OVERLAY_DATA_CLEANED.swap(true, Ordering::AcqRel) {
+        Utf8CString::from(OVERLAY_DATA_STAGING_BASE.to_string())
+            .remove_all()
+            .ok();
+    }
+}
+
 fn overlay_kernel_supported() -> bool {
     std::fs::read_to_string("/proc/filesystems")
         .map(|s| {
@@ -657,6 +665,7 @@ impl OverlayStaging {
         ];
         for root in tmpfs_candidates {
             if let Some(staging) = Self::prepare(&root) {
+                cleanup_overlay_data_staging();
                 info!("overlay: using tmpfs staging directory {}", staging.root);
                 return Some(staging);
             }
@@ -667,10 +676,8 @@ impl OverlayStaging {
         let data_fs = overlay_fs_type("/data");
         match data_fs.as_deref() {
             Some("ext4") | Some("f2fs") => {
+                cleanup_overlay_data_staging();
                 let base_c = Utf8CString::from(OVERLAY_DATA_STAGING_BASE.to_string());
-                if !OVERLAY_DATA_CLEANED.swap(true, Ordering::AcqRel) {
-                    base_c.remove_all().ok();
-                }
                 if base_c.mkdirs(0o700).is_ok() {
                     let root = format!("{OVERLAY_DATA_STAGING_BASE}/{name}");
                     if let Some(staging) = Self::prepare(&root) {
