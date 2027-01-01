@@ -71,6 +71,7 @@ fun SettingsScreen(
         },
         onLanguageSelected = viewModel::setLanguage,
         onColorModeSelected = viewModel::setColorMode,
+        onToggleCouiTheme = viewModel::setCouiTheme,
         onUpdateChannelSelected = viewModel::setUpdateChannel,
         onOpenCustomUrlDialog = viewModel::openCustomChannelUrlDialog,
         onSaveCustomUrl = viewModel::saveCustomChannelUrl,
@@ -110,6 +111,7 @@ fun SettingsContent(
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
     onColorModeSelected: (Int) -> Unit,
+    onToggleCouiTheme: (Boolean) -> Unit,
     onUpdateChannelSelected: (Int) -> Unit,
     onOpenCustomUrlDialog: () -> Unit,
     onSaveCustomUrl: (String) -> Unit,
@@ -175,6 +177,7 @@ fun SettingsContent(
                         onOpenSystemLocale = onOpenSystemLocale,
                         onLanguageSelected = onLanguageSelected,
                         onColorModeSelected = onColorModeSelected,
+                        onToggleCouiTheme = onToggleCouiTheme,
                     )
                 }
                 if (uiState.hasRootSections) {
@@ -261,6 +264,7 @@ private fun CustomizationSection(
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
     onColorModeSelected: (Int) -> Unit,
+    onToggleCouiTheme: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.settings_customization))
@@ -299,6 +303,20 @@ private fun CustomizationSection(
             selectedIndex = uiState.selectedColorModeIndex,
             onSelectedIndexChange = onColorModeSelected
         )
+
+        if (uiState.isDynamicColorSupported) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            )
+
+            SettingsSwitch(
+                title = stringResource(CoreR.string.settings_coui_theme),
+                summary = stringResource(CoreR.string.settings_coui_theme_summary),
+                checked = uiState.couiThemeEnabled,
+                onCheckedChange = onToggleCouiTheme
+            )
+        }
     }
 }
 

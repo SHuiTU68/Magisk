@@ -178,6 +178,8 @@
     <string name="settings_su_restrict_summary">Will restrict new Superuser apps by default. Warning: this will break most apps. Don\'t enable it unless you know what you\'re doing.</string>
     <string name="settings_customization">Customization</string>
     <string name="settings_color_mode">Color mode</string>
+    <string name="settings_coui_theme">COUI design</string>
+    <string name="settings_coui_theme_summary">Modern ColorOS-inspired theme with expressive motion, layered surfaces and adaptive COUI colors (Android 12+)</string>
     <string name="color_mode_system">System</string>
     <string name="color_mode_light">Light</string>
     <string name="color_mode_dark">Dark</string>

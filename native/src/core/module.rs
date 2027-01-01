@@ -11,7 +11,7 @@ use base::{
 use nix::fcntl::OFlag;
 use nix::mount::MsFlags;
 use nix::unistd::UnlinkatFlags;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
@@ -585,10 +585,24 @@ impl OverlayBackend {
     }
 }
 
+// Negotiated in descending capability order. Each option is only usable when
+// an upperdir/workdir exists, so disk-backed lowerdir-only views never pass
+// them. Defaults are dropped gracefully on older kernels.
+const OVERLAY_OPT_CANDIDATES: [&str; 5] = [
+    "metacopy=on,index=on,xino=on,sparse=on",
+    "metacopy=on,index=on,xino=on",
+    "metacopy=on,index=on",
+    "metacopy=on",
+    "",
+];
+
 struct OverlayStaging {
     root: String,
     modules_link: String,
     inject_root: String,
+    merge_root: String,
+    upper_work: Option<(String, String)>,
+    overlay_opts: String,
     backend: OverlayBackend,
 }
 
@@ -605,54 +619,73 @@ impl OverlayStaging {
         }
     }
 
-    // Probe either a full writable overlay (tmpfs upper/work) or a strictly
-    // read-only lowerdir-only overlay (ext4 fallback, no copy-up writes).
-    fn probe(root: &str, full: bool) -> bool {
+    // Probe either a full overlay (tmpfs upper/work + metacopy/index/xino/sparse
+    // negotiated by the kernel) or a strictly read-only lowerdir-only overlay
+    // (ext4 fallback, no copy-up writes). Returns the best supported options.
+    fn probe(root: &str, full: bool) -> Option<String> {
         let lower = format!("{root}/p/l");
         let merged = format!("{root}/p/m");
         let lower_c = Utf8CString::from(lower.clone());
         let merged_c = Utf8CString::from(merged.clone());
         if lower_c.mkdirs(0o755).is_err() || merged_c.mkdirs(0o755).is_err() {
             warn!("overlay: unable to create probe directories under {root}");
-            return false;
+            return None;
         }
         let upper = format!("{root}/p/u");
         let work = format!("{root}/p/w");
-        let data = if full {
-            if Utf8CString::from(upper.clone()).mkdirs(0o755).is_err()
-                || Utf8CString::from(work.clone()).mkdirs(0o755).is_err()
-            {
-                warn!("overlay: unable to create tmpfs upper/work probe under {root}");
-                Utf8CString::from(format!("{root}/p")).remove_all().ok();
-                return false;
-            }
-            format!("lowerdir={lower},upperdir={upper},workdir={work}")
+        if full
+            && (Utf8CString::from(upper.clone()).mkdirs(0o755).is_err()
+                || Utf8CString::from(work.clone()).mkdirs(0o755).is_err())
+        {
+            warn!("overlay: unable to create tmpfs upper/work probe under {root}");
+            Utf8CString::from(format!("{root}/p")).remove_all().ok();
+            return None;
+        }
+        let flags = MsFlags::MS_RDONLY
+            | MsFlags::MS_NOSUID
+            | MsFlags::MS_NODEV
+            | MsFlags::MS_NOATIME
+            | MsFlags::MS_NODIRATIME;
+        let candidates: Vec<&str> = if full {
+            OVERLAY_OPT_CANDIDATES.to_vec()
         } else {
-            format!("lowerdir={lower}")
+            vec![""]
         };
-        let mut data = data;
-        let data_c = Utf8CStr::from_string(&mut data);
-        let mut merged_s = merged;
-        let merged_s_c = Utf8CStr::from_string(&mut merged_s);
-        let flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
-        let ok = match nix::mount::mount(
-            Some(cstr!("overlay")),
-            merged_s_c,
-            Some(cstr!("overlay")),
-            flags,
-            Some(data_c),
-        ) {
-            Ok(()) => {
-                let _ = merged_s_c.unmount();
-                true
+        let mut selected = None;
+        for opt in candidates {
+            let data = if full {
+                format!("lowerdir={lower},upperdir={upper},workdir={work}{}{opt}",
+                    if opt.is_empty() { "" } else { "," })
+            } else {
+                format!("lowerdir={lower}")
+            };
+            let mut data = data;
+            let data_c = Utf8CStr::from_string(&mut data);
+            let mut merged_s = merged.clone();
+            let merged_s_c = Utf8CStr::from_string(&mut merged_s);
+            match nix::mount::mount(
+                Some(cstr!("overlay")),
+                merged_s_c,
+                Some(cstr!("overlay")),
+                flags,
+                Some(data_c),
+            ) {
+                Ok(()) => {
+                    let _ = merged_s_c.unmount();
+                    selected = Some(opt.to_string());
+                    break;
+                }
+                Err(e) => {
+                    let _ = e;
+                    debug!("overlay: probe with '{opt}' failed under {root}");
+                }
             }
-            Err(e) => {
-                warn!("overlay: probe mount failed under {root} ({e:?})");
-                false
-            }
-        };
+        }
         Utf8CString::from(format!("{root}/p")).remove_all().ok();
-        ok
+        if selected.is_none() {
+            warn!("overlay: no supported overlay option set under {root}");
+        }
+        selected
     }
 
     fn prepare(root: &str, expected: OverlayBackend) -> Option<Self> {
@@ -677,7 +710,23 @@ impl OverlayStaging {
         }
         // Full upper/work probe on tmpfs only; disk-backed staging is strictly
         // lowerdir-only to avoid copy-up writes and ext4 journal wear.
-        if !Self::probe(root, backend == OverlayBackend::Tmpfs) {
+        let overlay_opts = Self::probe(root, backend == OverlayBackend::Tmpfs)?;
+        let upper_work = if backend == OverlayBackend::Tmpfs {
+            let upper = format!("{root}/u");
+            let work = format!("{root}/w");
+            if Utf8CString::from(upper.clone()).mkdirs(0o755).is_err()
+                || Utf8CString::from(work.clone()).mkdirs(0o755).is_err()
+            {
+                return None;
+            }
+            Some((upper, work))
+        } else {
+            None
+        };
+        let merge_root = format!("{root}/compact");
+        if backend == OverlayBackend::Tmpfs
+            && Utf8CString::from(merge_root.clone()).mkdirs(0o755).is_err()
+        {
             return None;
         }
         // Runtime injections (su/magisk/zygisk libs) are materialized on tmpfs
@@ -694,10 +743,16 @@ impl OverlayStaging {
         } else {
             format!("{root}/inject")
         };
+        if !overlay_opts.is_empty() {
+            info!("overlay: negotiated kernel options: {overlay_opts}");
+        }
         Some(OverlayStaging {
             root: root.to_string(),
             modules_link: link,
             inject_root,
+            merge_root,
+            upper_work,
+            overlay_opts,
             backend,
         })
     }
@@ -768,7 +823,16 @@ impl OverlayStaging {
             get_magisk_tmp().as_str(),
             intl_path("overlay_backend")
         );
-        let _ = std::fs::write(path, backend.as_str());
+        // TRIM is owned by the underlying block filesystem: inherit online
+        // discard only when /data already enables it, otherwise rely on the
+        // platform's periodic fstrim. Never trigger a full-disk fstrim from the
+        // overlay path, which would add avoidable flash wear.
+        let discard = parse_mount_info("self")
+            .into_iter()
+            .find(|m| m.target == "/data")
+            .is_some_and(|m| m.fs_option.split(',').any(|o| o == "discard"));
+        let trim = if discard { "discard" } else { "periodic-fstrim" };
+        let _ = std::fs::write(path, format!("{}\n{trim}", backend.as_str()));
     }
 
     fn layer_path(&self, layer: &str) -> String {
@@ -874,6 +938,103 @@ fn materialize_inject_nodes(
         }
     }
     true
+}
+
+fn dir_has_content(path: &str) -> bool {
+    std::fs::read_dir(path)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
+// Merge one layer's tree into a compacted tmpfs layer. Higher-priority layers
+// are merged first, so later paths that already exist are skipped. Files are
+// symlinked to the neutral staging tree (never to /adb/modules), keeping the
+// mountinfo layer path neutral while preserving file contents and modes.
+fn merge_layer_tree(src: &str, dest: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(src) else {
+        return false;
+    };
+    if Utf8CString::from(dest.to_string()).mkdirs(0o755).is_err() {
+        return false;
+    }
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            return false;
+        };
+        let s = format!("{src}/{name}");
+        let d = format!("{dest}/{name}");
+        if std::fs::symlink_metadata(&d).is_ok() {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&s) else {
+            continue;
+        };
+        if meta.file_type().is_dir() {
+            if !merge_layer_tree(&s, &d) {
+                return false;
+            }
+        } else {
+            let src_c = Utf8CString::from(s);
+            let dest_c = Utf8CString::from(d);
+            if dest_c.create_symlink_to(&src_c).is_err() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+// Reduce OverlayFS lowerdir depth: normalize paths, drop duplicates, empty
+// layers and the real directory itself, then collapse adjacent module layers
+// into one tmpfs layer when there are too many. Fewer layers means fewer
+// per-lookup dentry traversals on every file access.
+fn compact_lower_layers(
+    lower_dirs: &mut Vec<String>,
+    real: &str,
+    merge_root: Option<&str>,
+) -> usize {
+    let before = lower_dirs.len();
+    let mut seen = BTreeSet::new();
+    lower_dirs.retain(|p| {
+        let norm = overlay_normalize_path(p);
+        norm != real && dir_has_content(&norm) && seen.insert(norm)
+    });
+    for p in lower_dirs.iter_mut() {
+        *p = overlay_normalize_path(p);
+    }
+    let Some(merge_root) = merge_root else {
+        return before - lower_dirs.len();
+    };
+    if lower_dirs.len() <= 3 {
+        return before - lower_dirs.len();
+    }
+    // Keep the runtime injection layer separate: its relative symlinks
+    // (./magisk, ./magiskpolicy) must resolve inside that same directory.
+    let inject_count = usize::from(
+        lower_dirs
+            .first()
+            .is_some_and(|p| p.contains("overlay_inject") || p.ends_with("/inject")),
+    );
+    if lower_dirs.len() - inject_count < 3 {
+        return before - lower_dirs.len();
+    }
+    let tag = real.trim_start_matches('/').replace('/', "_");
+    let merged = format!("{merge_root}/{tag}");
+    Utf8CString::from(merged.clone()).remove_all().ok();
+    let mut ok = true;
+    for src in &lower_dirs[inject_count..] {
+        if !merge_layer_tree(src, &merged) {
+            ok = false;
+            break;
+        }
+    }
+    if ok {
+        lower_dirs.truncate(inject_count);
+        lower_dirs.insert(inject_count, merged);
+        info!("overlay: compacted lower layers for {real}");
+    }
+    before - lower_dirs.len()
 }
 
 fn overlay_mount_flags(real: &str) -> MsFlags {
@@ -986,27 +1147,48 @@ impl OverlayMounter<'_> {
             warn!("overlay: no accessible lower layers for {real}");
             return false;
         }
+        let merge_root = (self.staging.backend == OverlayBackend::Tmpfs)
+            .then_some(self.staging.merge_root.as_str());
+        let removed = compact_lower_layers(&mut lower_dirs, real, merge_root);
+        if removed > 0 {
+            debug!("overlay: eliminated {removed} redundant layer(s) for {real}");
+        }
         // Real directory is the lowest-priority layer so untouched stock files
         // remain visible in the merged view.
         lower_dirs.push(real.to_string());
-        let mut data = format!("lowerdir={}", lower_dirs.join(":"));
-        let data_c = Utf8CStr::from_string(&mut data);
+        let lower = format!("lowerdir={}", lower_dirs.join(":"));
+        let mut attempts = Vec::new();
+        if let Some((upper, work)) = &self.staging.upper_work {
+            let base = format!("{lower},upperdir={upper},workdir={work}");
+            if !self.staging.overlay_opts.is_empty() {
+                attempts.push(format!("{base},{}", self.staging.overlay_opts));
+            }
+            attempts.push(base);
+        }
+        attempts.push(lower);
         let mut real_s = real.to_string();
         let real_c = Utf8CStr::from_string(&mut real_s);
         let flags = overlay_mount_flags(real);
-        if let Err(e) = nix::mount::mount(
-            Some(cstr!("overlay")),
-            real_c,
-            Some(cstr!("overlay")),
-            flags,
-            Some(data_c),
-        ) {
-            warn!("overlay: mount failed on {real} ({e:?})");
-            return false;
+        let mut last_err = None;
+        for mut data in attempts {
+            let data_c = Utf8CStr::from_string(&mut data);
+            match nix::mount::mount(
+                Some(cstr!("overlay")),
+                real_c,
+                Some(cstr!("overlay")),
+                flags,
+                Some(data_c),
+            ) {
+                Ok(()) => {
+                    info!("overlay: mounted module content on {real} ({} layer(s))", lower_dirs.len());
+                    self.mounted.push(real.to_string());
+                    return true;
+                }
+                Err(e) => last_err = Some(e),
+            }
         }
-        info!("overlay: mounted module content on {real}");
-        self.mounted.push(real.to_string());
-        true
+        warn!("overlay: mount failed on {real} ({last_err:?})");
+        false
     }
 
     fn walk(&mut self, real: &str, node: &mut FsNode) {
@@ -1063,14 +1245,18 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
             mounter.mounted.len()
         );
     }
-    // Staging only contained the neutral symlink / injection layer used as
-    // lowerdir paths; the kernel already resolved the actual lower layers
-    // when mounting. Detach the bounded tmpfs mount before removing it.
+    // Disk-backed staging is no longer needed once the kernel has resolved
+    // lowerdir paths. The tmpfs backend keeps its upper/work/compact dirs in
+    // RAM (tiny, no flash wear) so active overlay references stay intact.
     let stage_root = mounter.staging.root.clone();
-    if stage_root.ends_with(intl_path("overlay_tmpfs").as_str()) {
-        Utf8CString::from(stage_root.clone()).unmount().ok();
+    if mounter.staging.backend == OverlayBackend::Ext4
+        || stage_root.ends_with(intl_path("overlay_tmpfs").as_str())
+    {
+        if stage_root.ends_with(intl_path("overlay_tmpfs").as_str()) {
+            Utf8CString::from(stage_root.clone()).unmount().ok();
+        }
+        Utf8CString::from(stage_root).remove_all().ok();
     }
-    Utf8CString::from(stage_root).remove_all().ok();
 }
 
 
@@ -1318,7 +1504,7 @@ pub fn unexpose_hidden_mounts() -> (usize, usize) {
     (count, init_count)
 }
 
-/// Backend chosen at boot ("tmpfs", "ext4", or "uninitialized").
+/// Backend chosen at boot: "<backend>\n<trim>" or "uninitialized".
 pub fn overlay_backend_status() -> String {
     let path = format!(
         "{}/{}",

@@ -2,6 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- COUI components require API 31+; COUI theme is only enabled on API 31+ -->
+    <uses-sdk tools:overrideLibrary="com.itos.coui, com.itos.coui.material3" />
+
     <application android:localeConfig="@xml/locale_config">
         <activity
             android:name=".ui.MainActivity"

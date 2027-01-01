@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -101,6 +102,7 @@ val MagiskAccentColor = Color(0xFF00AF9C)
 
 object ThemeState {
     var colorMode by mutableIntStateOf(Config.colorMode)
+    var couiTheme by mutableStateOf(Config.couiTheme)
 }
 
 // Same values as androidx.activity's internal DefaultLightScrim / DefaultDarkScrim
@@ -211,6 +213,10 @@ val MagiskTypography = Typography(
 fun MagiskTheme(
     content: @Composable () -> Unit
 ) {
+    if (ThemeState.couiTheme && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        CouiMagiskTheme(content)
+        return
+    }
     val isDark = isSystemInDarkTheme()
     val mode = ColorMode.fromValue(ThemeState.colorMode)
     val context = LocalContext.current

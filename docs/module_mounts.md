@@ -32,6 +32,15 @@ OverlayFS 视图（含 Magisk 运行时注入的目录也纳入）：
   避免 copy-up 写入与 journal 提交；所有 overlay 强制 `MS_NOATIME | MS_NODIRATIME`，
   消除读取触发的元数据写；Magisk 运行时注入层（`su`/`magisk`/Zygisk 库）始终优先
   物化在 tmpfs 上，ext4 不承担每启动的元数据变更。
+- **精简 Overlay 层数**：`compact_lower_layers()` 规范化并去重 lowerdir、删除空层与
+  与底层相同的层；当 tmpfs 后端模块层超过 3 层时，按优先级把相邻模块层合并为单一
+  tmpfs 合并层（文件以符号链接指向中性 staging 树），减少每次文件查找的 dentry 遍历。
+- **内核高级选项协商**：tmpfs 后端带 `upperdir`/`workdir`，按
+  `metacopy=on,index=on,xino=on,sparse=on` → 逐级降级顺序做真实挂载探针，只启用
+  当前内核接受的选项；`metacopy` 让写时复制先只复制元数据，`index`/`xino` 稳定 inode
+  编号，`sparse` 避免零块写入。磁盘后端不传这些选项（无 upperdir）。
+- **TRIM**：由底层块文件系统负责，仅当 `/data` 已启用 `discard` 时继承；不主动触发
+  全盘 `fstrim`，避免额外闪存磨损。`magisk --overlay-status` 可查看后端与 TRIM 策略。
 - `lowerdir` 通过中性路径 `<staging>/m` 指向 `/data/adb/modules`，mountinfo 中不再出现
   `/adb/modules`；overlay 挂载的 `root` 为 `/`，不会触发基于 root 字段的挂载检测。
 - staging 目录只用于临时存放中性符号链接与注入层，挂载完成后立即清理（独立 tmpfs

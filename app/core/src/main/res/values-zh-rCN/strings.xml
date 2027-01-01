@@ -178,6 +178,8 @@
     <string name="settings_su_restrict_summary">默认限制新的超级用户应用。警告，这会破坏大多数应用，不建议启用。</string>
     <string name="settings_customization">个性化</string>
     <string name="settings_color_mode">主题颜色</string>
+    <string name="settings_coui_theme">COUI 现代主题</string>
+    <string name="settings_coui_theme_summary">采用 ColorOS 17 凝光视效：分层卡片、弹性动效与自适应 COUI 配色（Android 12 及以上）</string>
     <string name="color_mode_system">跟随系统</string>
     <string name="color_mode_light">浅色主题</string>
     <string name="color_mode_dark">深色主题</string>

@@ -363,14 +363,18 @@ impl MagiskAction {
                 return Ok(su_hidden_cli(&action));
             }
             OverlayStatus(_) => {
-                let backend = crate::module::overlay_backend_status();
+                let status = crate::module::overlay_backend_status();
+                let mut lines = status.lines();
+                let backend = lines.next().unwrap_or("uninitialized");
+                let trim = lines.next().unwrap_or("periodic-fstrim");
                 println!("overlay-backend: {backend}");
-                match backend.as_str() {
+                println!("trim: {trim}");
+                match backend {
                     "tmpfs" => println!(
-                        "overlay: RAM-backed staging; zero flash writes, zero ext4 journal wear"
+                        "overlay: RAM staging; metacopy=on/index=on/xino=on/sparse=on when supported, compacted lowerdirs, zero flash writes"
                     ),
                     "ext4" => println!(
-                        "overlay: read-only lowerdir-only on disk; noatime/nodiratime, no upperdir/workdir, runtime injections on tmpfs"
+                        "overlay: read-only lowerdir-only on disk; noatime/nodiratime, compacted lowerdirs, no upperdir, runtime injections on tmpfs"
                     ),
                     _ => println!("overlay: not initialized or Magic Mount fallback"),
                 }

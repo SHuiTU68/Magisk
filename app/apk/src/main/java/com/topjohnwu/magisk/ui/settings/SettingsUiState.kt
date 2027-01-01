@@ -26,6 +26,7 @@ data class SettingsUiState(
     val selectedLanguageIndex: Int = 0,
     val selectedColorModeIndex: Int = 0,
     val isDynamicColorSupported: Boolean = false,
+    val couiThemeEnabled: Boolean = true,
 
     // App Settings Section
     val selectedUpdateChannelIndex: Int = 0,
