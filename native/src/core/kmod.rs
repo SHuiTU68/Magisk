@@ -28,10 +28,10 @@
 //! the kernel must be built with `CONFIG_MODULES`, module signing may be
 //! enforced, and the caller needs `CAP_SYS_MODULE`. When a module was built
 //! for the same kernel major.minor but a different minor release, the loader
-//! follows the KernelSU/APatch approach: undefined symbols are bound against
-//! `/proc/kallsyms`, and the module is loaded with `finit_module` ignoring
-//! vermagic and modversions; modules built for a different major.minor are
-//! rejected.
+//! follows the KernelSU/APatch approach: the module image is placed in an
+//! anonymous `memfd` file and passed to `finit_module` from memory, undefined
+//! symbols are bound against `/proc/kallsyms`, and the load ignores vermagic
+//! and modversions; modules built for a different major.minor are rejected.
 //!
 //! # KernelPatch LKM support
 //!
@@ -58,7 +58,6 @@ use base::{cstr, error, info, warn};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Error as IoError;
-use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
@@ -151,45 +150,6 @@ const MODULE_INIT_IGNORE_MODVERSIONS: libc::c_ulong = 1;
 const MODULE_INIT_IGNORE_VERMAGIC: libc::c_ulong = 2;
 const MODULE_INIT_FORCE_FLAGS: libc::c_ulong =
     MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC;
-
-fn finit_module_call(
-    path: &Path,
-    params: &str,
-    flags: libc::c_ulong,
-) -> Result<LoadOutcome, (Option<i32>, String)> {
-    let file = File::open(path).map_err(|e| (e.raw_os_error(), format!("open failed: {e}")))?;
-    let params = CString::new(params)
-        .map_err(|_| (None, "invalid module parameters".to_string()))?;
-    let ret = unsafe {
-        libc::syscall(
-            libc::SYS_finit_module,
-            file.as_raw_fd(),
-            params.as_ptr(),
-            flags,
-        )
-    };
-    if ret == 0 {
-        return Ok(LoadOutcome::Loaded);
-    }
-    let err = IoError::last_os_error();
-    let code = err.raw_os_error();
-    match code {
-        Some(libc::EEXIST) => Ok(LoadOutcome::AlreadyLoaded),
-        Some(code) => {
-            let hint = match code {
-                libc::EPERM | libc::EACCES => {
-                    " (missing CAP_SYS_MODULE or blocked by SELinux)"
-                }
-                libc::EKEYREJECTED => " (module signature rejected by the kernel)",
-                libc::ENOEXEC => " (invalid module or kernel version mismatch)",
-                libc::ENOSYS => " (kernel built without module support)",
-                _ => "",
-            };
-            Err((Some(code), format!("{err}{hint}")))
-        }
-        None => Err((None, err.to_string())),
-    }
-}
 
 const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
 const SHT_SYMTAB: u32 = 2;
@@ -397,24 +357,69 @@ fn bind_undefined_symbols(buf: &[u8]) -> Result<(Vec<u8>, usize, Vec<String>), S
     Ok((out, bound, unresolved))
 }
 
-/// Force-load a symbol-bound module image from a temporary file.
-fn try_load_forced(bytes: &[u8], params: &str) -> Result<LoadOutcome, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let tmp = Path::new("/data/adb/magisk").join(format!(
-        ".force-load-{}-{}.ko",
-        std::process::id(),
-        COUNTER.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::write(&tmp, bytes).map_err(|e| format!("cannot write temporary module: {e}"))?;
-    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-    let result = finit_module_call(&tmp, params, MODULE_INIT_FORCE_FLAGS);
-    let _ = fs::remove_file(&tmp);
-    result.map_err(|(_, msg)| msg)
+/// Load a module image entirely from memory: `memfd_create` + `finit_module`.
+/// Like KernelSU / APatch, no file has to exist on the filesystem first —
+/// the kernel reads the module image straight from the anonymous file.
+fn finit_module_mem(
+    bytes: &[u8],
+    params: &str,
+    flags: libc::c_ulong,
+) -> Result<LoadOutcome, (Option<i32>, String)> {
+    use std::io::Write as IoWrite;
+    use std::os::unix::io::FromRawFd;
+
+    let cname = CString::new("magisk_ko")
+        .map_err(|_| (None, "invalid memfd name".to_string()))?;
+    let fd = unsafe { libc::syscall(libc::SYS_memfd_create, cname.as_ptr(), 0) };
+    if fd < 0 {
+        let err = IoError::last_os_error();
+        return Err((
+            err.raw_os_error(),
+            format!("memfd_create failed: {err}"),
+        ));
+    }
+    // Take ownership so the fd is closed when `file` goes out of scope.
+    let mut file = unsafe { File::from_raw_fd(fd as libc::c_int) };
+    if let Err(e) = file.write_all(bytes) {
+        return Err((None, format!("cannot write module image: {e}")));
+    }
+    let params = CString::new(params)
+        .map_err(|_| (None, "invalid module parameters".to_string()))?;
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_finit_module,
+            fd,
+            params.as_ptr(),
+            flags,
+        )
+    };
+    if ret == 0 {
+        return Ok(LoadOutcome::Loaded);
+    }
+    let err = IoError::last_os_error();
+    let code = err.raw_os_error();
+    match code {
+        Some(libc::EEXIST) => Ok(LoadOutcome::AlreadyLoaded),
+        Some(code) => {
+            let hint = match code {
+                libc::EPERM | libc::EACCES => {
+                    " (missing CAP_SYS_MODULE or blocked by SELinux)"
+                }
+                libc::EKEYREJECTED => " (module signature rejected by the kernel)",
+                libc::ENOEXEC => " (invalid module or kernel version mismatch)",
+                libc::ENOSYS => " (kernel built without module support)",
+                _ => "",
+            };
+            Err((Some(code), format!("{err}{hint}")))
+        }
+        None => Err((None, err.to_string())),
+    }
 }
 
-fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
-    let (code, first_msg) = match finit_module_call(path, params, 0) {
+/// Load a module image from memory, retrying with the KernelSU / APatch
+/// force-load strategy when the kernel rejects the vermagic or signature.
+fn try_load_bytes(label: &str, bytes: &[u8], params: &str) -> Result<LoadOutcome, String> {
+    let (code, first_msg) = match finit_module_mem(bytes, params, 0) {
         Ok(outcome) => return Ok(outcome),
         Err((code, msg)) => (code, msg),
     };
@@ -424,8 +429,7 @@ fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
 
     // Force loading (like KernelSU / APatch) is only allowed when the module
     // was built for the same kernel major.minor as the running kernel.
-    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
-    let vermagic = module_vermagic(&bytes);
+    let vermagic = module_vermagic(bytes);
     let module_mm = vermagic.as_deref().and_then(parse_kernel_mm);
     let current_mm = parse_kernel_mm(&kernel_release());
     let same_major = matches!((module_mm, current_mm), (Some(a), Some(b)) if a == b);
@@ -439,19 +443,18 @@ fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
         return Err(format!("{first_msg}; {detail}"));
     }
 
-    let (bound, bound_count, unresolved) = bind_undefined_symbols(&bytes)?;
-    match try_load_forced(&bound, params) {
+    let (bound, bound_count, unresolved) = bind_undefined_symbols(bytes)?;
+    match finit_module_mem(&bound, params, MODULE_INIT_FORCE_FLAGS) {
         Ok(outcome) => {
             info!(
-                "{}: force-loaded (vermagic {}; bound {} symbol(s))",
-                path.display(),
+                "{label}: force-loaded (vermagic {}; bound {} symbol(s))",
                 vermagic.as_deref().unwrap_or("unknown"),
                 bound_count
             );
             Ok(outcome)
         }
         Err(e) => {
-            let mut detail = format!("{first_msg}; force-load failed: {e}");
+            let mut detail = format!("{first_msg}; force-load failed: {}", e.1);
             if bound_count > 0 {
                 detail.push_str(&format!("; bound {bound_count} symbol(s)"));
             }
@@ -466,6 +469,11 @@ fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
             Err(detail)
         }
     }
+}
+
+fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
+    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
+    try_load_bytes(&path.display().to_string(), &bytes, params)
 }
 
 fn load_entries(dir: &Path, entries: &[KoEntry], label: &str) {
@@ -986,7 +994,29 @@ fn try_load_kpatch_candidates(
             KpatchCandidate::Embedded { name, bytes, .. } => {
                 match materialize_embedded_kpatch_lkm(name, bytes) {
                     Some(v) => v,
-                    None => continue,
+                    None => {
+                        // Cannot write to /data — fall back to loading the
+                        // built-in image straight from memory.
+                        let label = format!("built-in {name}");
+                        on_try(Path::new(&label));
+                        match try_load_bytes(&label, bytes, "") {
+                            Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
+                                mark_kpatch_lkm_active();
+                                if kpatch_lkm_ready() {
+                                    return Ok(std::path::PathBuf::from(label));
+                                }
+                                let _ = fs::remove_file(KPATCH_LKM_MARKER);
+                                return Err(format!(
+                                    "{label} was loaded but supercall 45 is not responding"
+                                ));
+                            }
+                            Err(e) => {
+                                on_fail(Path::new(&label), &e);
+                                last_err = format!("{label}: {e}");
+                                continue;
+                            }
+                        }
+                    }
                 }
             }
         };
@@ -1164,31 +1194,66 @@ pub fn load_kernel_modules(kpatch_enabled: bool) {
     }
 }
 
+enum LoadTarget {
+    /// A regular file somewhere on the filesystem.
+    File(std::path::PathBuf),
+    /// A KernelPatch LKM variant embedded in the magisk binary; loaded
+    /// directly from memory (memfd + finit_module), nothing is written to
+    /// /data first.
+    Embedded(&'static str, &'static [u8]),
+}
+
+/// Pick the built-in KernelPatch LKM variant that best matches the running
+/// kernel: prefer one whose vermagic matches the running kernel major.minor,
+/// and prefer the variant whose KMI name appears in the user's request.
+fn embedded_for_running_kernel(request: &str) -> Option<LoadTarget> {
+    let current_mm = parse_kernel_mm(&kernel_release());
+    let lower = request.to_ascii_lowercase();
+    let mut best: Option<(&'static str, &'static [u8], i32)> = None;
+    for (name, bytes) in EMBEDDED_KPATCH_KOS {
+        let mm = module_vermagic(bytes).as_deref().and_then(parse_kernel_mm);
+        let mut score = match (mm, current_mm) {
+            (Some(a), Some(b)) if a == b => 1,
+            _ => continue,
+        };
+        let kmi = name.split('_').next().unwrap_or("").to_ascii_lowercase();
+        if !kmi.is_empty() && lower.contains(&kmi) {
+            score += 1;
+        }
+        if best.map_or(true, |(_, _, s)| score > s) {
+            best = Some((name, bytes, score));
+        }
+    }
+    best.map(|(n, b, _)| LoadTarget::Embedded(n, b))
+}
+
 /// Resolve an argument for `magisk load`. Accepts an existing file, a bare
-/// file name found in the known KernelPatch search directories, or the name of
-/// one of the LKM variants embedded in Magisk (materialized on demand).
-fn resolve_load_path(path: &str) -> Option<std::path::PathBuf> {
+/// file name found in the known KernelPatch search directories, or — even if
+/// the file was never there — one of the LKM variants embedded in Magisk.
+fn resolve_load_target(path: &str) -> Option<LoadTarget> {
     let requested = Path::new(path);
     if requested.is_file() {
-        return Some(requested.to_path_buf());
+        return Some(LoadTarget::File(requested.to_path_buf()));
     }
     let base = requested.file_name()?.to_str()?;
+    if let Some((name, bytes)) = EMBEDDED_KPATCH_KOS.iter().find(|(n, _)| *n == base) {
+        return Some(LoadTarget::Embedded(name, bytes));
+    }
     for dir in kpatch_search_dirs() {
         let candidate = dir.join(base);
         if candidate.is_file() {
-            return Some(candidate);
+            return Some(LoadTarget::File(candidate));
         }
     }
-    EMBEDDED_KPATCH_KOS
-        .iter()
-        .find(|(name, _)| *name == base)
-        .and_then(|(name, bytes)| materialize_embedded_kpatch_lkm(name, bytes))
-        .map(|(path, _)| path)
+    if is_kpatch_ko(base) {
+        return embedded_for_running_kernel(path);
+    }
+    None
 }
 
 /// Manually load a single kernel module, used by `magisk load FILE`.
 pub fn load_ko_manual(path: &str, params: &str) -> i32 {
-    let Some(file) = resolve_load_path(path) else {
+    let Some(target) = resolve_load_target(path) else {
         eprintln!("{path}: No such file or directory (os error 2)");
         let base = Path::new(path)
             .file_name()
@@ -1205,9 +1270,19 @@ pub fn load_ko_manual(path: &str, params: &str) -> i32 {
         }
         return 1;
     };
-    let display = file.display().to_string();
-    let is_kpatch = is_kpatch_ko(&file.file_name().unwrap_or_default().to_string_lossy());
-    match try_load(&file, params) {
+    let display = match &target {
+        LoadTarget::File(p) => p.display().to_string(),
+        LoadTarget::Embedded(name, _) => format!("built-in {name}"),
+    };
+    let is_kpatch = is_kpatch_ko(&display);
+    let result = match &target {
+        LoadTarget::File(p) => try_load(p, params),
+        LoadTarget::Embedded(name, bytes) => {
+            println!("kpatch: loading built-in {name} from memory");
+            try_load_bytes(&display, bytes, params)
+        }
+    };
+    match result {
         Ok(outcome @ (LoadOutcome::Loaded | LoadOutcome::AlreadyLoaded)) => {
             if is_kpatch {
                 mark_kpatch_lkm_active();

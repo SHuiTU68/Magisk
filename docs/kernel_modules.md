@@ -132,9 +132,10 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
    `module built for X.Y, running kernel A.B`；
 3. 用 `/proc/kallsyms` 解析模块的未定义符号（包括未导出的内核符号），把 ELF 符号表中对应条目的
    地址写入并改成 `SHN_ABS`；
-4. 将改写后的模块写入 `/data/adb/magisk/.force-load-*.ko` 临时文件，以
+4. 通过 `memfd_create` 把（改写后的）模块映像放进匿名内存文件，再以
    `MODULE_INIT_IGNORE_VERMAGIC | MODULE_INIT_IGNORE_MODVERSIONS` 交给 `finit_module`，
-   跳过 vermagic 与符号 CRC 校验；加载完成后删除临时文件。
+   跳过 vermagic 与符号 CRC 校验。整个加载过程完全在内存中完成（与 KernelSU / APatch 一致），
+   不需要在 `/data` 上预先存在任何文件，也不会产生临时文件。
 
 因此像 `android15-6.6_kernelpatch.ko`（vermagic `6.6.127-...`）可以在 `6.6.118-WanAnH-...`
 内核上加载，也能解析 `kallsyms_lookup_name` 等未导出符号。若内核开启了强制模块签名
@@ -142,6 +143,10 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 
 加载失败原因会记录到 `/data/adb/magisk/kp-next/.lkm_error`，并在 `magisk --kp-lkm status`
 的 `error:` 行与 App 实验性功能页面中显示。
+
+`magisk load` 还支持直接加载 Magisk 内置的 KernelPatch LKM：只要传入路径的文件名与某个内置
+变体一致（例如 `magisk load /data/android15-6.6_kernelpatch.ko`，即使该路径下文件不存在），
+就会按当前内核 `major.minor` 自动选择内置 ko 并从内存加载，无需文件真实存在。
 
 ### 开关与命令行
 
