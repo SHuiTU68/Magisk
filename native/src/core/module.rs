@@ -4,12 +4,13 @@ use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
 use crate::mount::setup_module_mount;
 use crate::resetprop::load_prop_file;
 use base::{
-    DirEntry, Directory, FsPathBuilder, LoggedResult, OsResult, ResultExt, SilentLogExt, Utf8CStr,
-    Utf8CStrBuf, Utf8CString, WalkResult, clone_attr, cstr, debug, error, info, libc, raw_cstr,
-    warn,
+    DirEntry, Directory, FsPathBuilder, LoggedResult, MountInfo, OsResult, ResultExt,
+    SilentLogExt, Utf8CStr, Utf8CStrBuf, Utf8CString, WalkResult, clone_attr, cstr, debug, error,
+    info, libc, parse_mount_info, raw_cstr, warn,
 };
 use nix::fcntl::OFlag;
 use nix::mount::MsFlags;
+use nix::sys::stat::{Mode, SFlag, mknod};
 use nix::unistd::UnlinkatFlags;
 use std::collections::BTreeMap;
 use std::os::fd::IntoRawFd;
@@ -209,7 +210,11 @@ impl MountPaths<'_> {
 }
 
 enum FsNode {
-    Directory { children: FsNodeMap },
+    Directory {
+        children: FsNodeMap,
+        /// Module directories backing this directory layer, in precedence order.
+        layers: Vec<Utf8CString>,
+    },
     File { src: Utf8CString },
     Symlink { target: Utf8CString },
     MagiskLink,
@@ -220,13 +225,15 @@ impl FsNode {
     fn new_dir() -> FsNode {
         FsNode::Directory {
             children: BTreeMap::new(),
+            layers: Vec::new(),
         }
     }
 
     fn collect(&mut self, mut paths: ModulePaths) -> LoggedResult<()> {
-        let FsNode::Directory { children } = self else {
+        let FsNode::Directory { children, layers } = self else {
             return Ok(());
         };
+        layers.push(paths.module().to_owned());
         let mut dir = Directory::open(paths.module())?;
         let is_system_root = paths.real().as_str() == "/system";
 
@@ -343,14 +350,14 @@ impl FsNode {
 
     fn children(&mut self) -> Option<&mut FsNodeMap> {
         match self {
-            FsNode::Directory { children } => Some(children),
+            FsNode::Directory { children, .. } => Some(children),
             _ => None,
         }
     }
 
     fn commit(&mut self, mut path: MountPaths, is_root_dir: bool) -> LoggedResult<()> {
         match self {
-            FsNode::Directory { children } => {
+            FsNode::Directory { children, .. } => {
                 let mut is_tmpfs = false;
 
                 // First determine whether tmpfs is required
@@ -402,7 +409,7 @@ impl FsNode {
 
     fn commit_tmpfs(&mut self, mut path: MountPaths) -> LoggedResult<()> {
         match self {
-            FsNode::Directory { children } => {
+            FsNode::Directory { children, .. } => {
                 path.worker().mkdirs(0o000)?;
                 if path.real().exists() {
                     clone_attr(path.real(), path.worker())?;
@@ -494,6 +501,448 @@ impl FsNode {
             }
         }
         Ok(())
+    }
+}
+
+
+// ---------------------------------------------------------------------------
+// OverlayFS module backend
+//
+// Magic Mount exposes every module file as a bind mount whose mountinfo root
+// is "/adb/modules/<module>/...". Detection tools treat those root fields as
+// a direct root-managed mount token, and per-process DenyList unmounting
+// cannot hide them from isolated processes that inherit init's mount
+// namespace. We instead mount one read-only OverlayFS view per modified
+// directory, using the module directories directly as lower layers:
+//
+//   overlay on /system/fonts
+//     lowerdir=<staging>/m/<module>/system/fonts:/system/fonts
+//
+// The mountinfo root of an OverlayFS mount is "/", so the exposed root token
+// disappears while fonts/themes keep working everywhere (including DenyList
+// and isolated processes). Runtime-only files (su/magisk/zygisk) are copied
+// into the tiny upper layer so Magic Mount is not used for overlaid dirs.
+// Any failure transparently falls back to the original Magic Mount path.
+// ---------------------------------------------------------------------------
+
+const OVERLAY_SKIP_ROOTS: [&str; 5] = [
+    "/system", "/product", "/vendor", "/system_ext", "/data",
+];
+
+fn overlay_kernel_supported() -> bool {
+    std::fs::read_to_string("/proc/filesystems")
+        .map(|s| {
+            s.lines()
+                .any(|line| line.split_whitespace().last() == Some("overlay"))
+        })
+        .unwrap_or(false)
+}
+
+fn overlay_normalize_path(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for comp in path.split('/') {
+        match comp {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+struct OverlayStaging {
+    root: String,
+    modules_link: String,
+}
+
+impl OverlayStaging {
+    fn create() -> Option<Self> {
+        if !overlay_kernel_supported() {
+            return None;
+        }
+        let mut seed = [0u8; 4];
+        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+            use std::io::Read;
+            let _ = f.read_exact(&mut seed);
+        }
+        let val = u32::from_le_bytes(seed) & 0xFFFFFF;
+        let name = format!("my_{val:06x}");
+        let fallback_base = format!(
+            "{}/{}",
+            get_magisk_tmp().as_str(),
+            intl_path("overlay")
+        );
+        let candidates = [
+            format!("/mnt/vendor/{name}"),
+            format!("{fallback_base}/{name}"),
+        ];
+        for root in candidates {
+            let root_c = Utf8CString::from(root.clone());
+            if root_c.mkdirs(0o755).is_err() {
+                continue;
+            }
+            let link = format!("{root}/m");
+            let link_c = Utf8CString::from(link.clone());
+            let target = Utf8CString::from(MODULEROOT);
+            if link_c.create_symlink_to(&target).is_ok() {
+                info!("overlay: using staging directory {root}");
+                return Some(OverlayStaging {
+                    root,
+                    modules_link: link,
+                });
+            }
+            root_c.remove_all().ok();
+        }
+        None
+    }
+
+    fn layer_path(&self, layer: &str) -> String {
+        let norm = overlay_normalize_path(layer);
+        match norm.strip_prefix(MODULEROOT) {
+            Some(rest) => format!("{}{rest}", self.modules_link),
+            None => norm,
+        }
+    }
+}
+
+fn overlay_node_has_deep_replace(node: &FsNode, is_root: bool) -> bool {
+    let FsNode::Directory { children, .. } = node else {
+        return false;
+    };
+    for (name, child) in children {
+        if name == ".replace" {
+            if !is_root {
+                return true;
+            }
+        } else if overlay_node_has_deep_replace(child, false) {
+            return true;
+        }
+    }
+    false
+}
+
+fn overlay_node_needs_upper(node: &FsNode, module_mnt_prefix: &str) -> bool {
+    let FsNode::Directory { children, .. } = node else {
+        return false;
+    };
+    for (name, child) in children {
+        if name == ".replace" {
+            continue;
+        }
+        match child {
+            FsNode::Directory { .. } => {
+                if overlay_node_needs_upper(child, module_mnt_prefix) {
+                    return true;
+                }
+            }
+            FsNode::File { src } => {
+                if !src.as_str().starts_with(module_mnt_prefix) {
+                    return true;
+                }
+            }
+            FsNode::MagiskLink | FsNode::Whiteout => return true,
+            FsNode::Symlink { .. } => {}
+        }
+    }
+    false
+}
+
+fn overlay_create_whiteout(path: &str) -> bool {
+    let mut p = path.to_string();
+    let p_c = Utf8CStr::from_string(&mut p);
+    mknod(
+        p_c,
+        SFlag::S_IFCHR,
+        Mode::from_bits_truncate(0o600),
+        0,
+    )
+    .is_ok()
+}
+
+fn overlay_ensure_dir(upper: &str, real: &str) -> bool {
+    let upper_c = Utf8CString::from(upper.to_string());
+    if upper_c.mkdirs(0o700).is_err() {
+        return false;
+    }
+    if std::fs::symlink_metadata(real).is_ok() {
+        let mut r = real.to_string();
+        let mut u = upper.to_string();
+        let r_c = Utf8CStr::from_string(&mut r);
+        let u_c = Utf8CStr::from_string(&mut u);
+        clone_attr(r_c, u_c).log_ok();
+    }
+    true
+}
+
+fn overlay_mount_flags(real: &str) -> MsFlags {
+    let mut flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    for info in parse_mount_info("self") {
+        if info.target == real {
+            for opt in info.fs_option.split(',') {
+                match opt {
+                    "noatime" => flags |= MsFlags::MS_NOATIME,
+                    "nodiratime" => flags |= MsFlags::MS_NODIRATIME,
+                    "noexec" => flags |= MsFlags::MS_NOEXEC,
+                    _ => {}
+                }
+            }
+            break;
+        }
+    }
+    flags
+}
+
+struct OverlayMounter<'a> {
+    staging: OverlayStaging,
+    existing_targets: &'a [String],
+    module_mnt_prefix: String,
+    next_id: usize,
+    mounted: Vec<String>,
+}
+
+impl OverlayMounter<'_> {
+    fn can_mount(&self, real: &str, node: &FsNode) -> bool {
+        let FsNode::Directory { layers, .. } = node else {
+            return false;
+        };
+        if layers.is_empty() || OVERLAY_SKIP_ROOTS.contains(&real) {
+            return false;
+        }
+        match std::fs::symlink_metadata(real) {
+            Ok(meta) if meta.file_type().is_dir() => {}
+            _ => return false,
+        }
+        let prefix = format!("{real}/");
+        if self
+            .existing_targets
+            .iter()
+            .any(|target| target.starts_with(&prefix))
+        {
+            return false;
+        }
+        if overlay_node_has_deep_replace(node, true) {
+            return false;
+        }
+        // Exclude module partition symlinks/duplicate subtrees at the system root;
+        // those directories are mounted individually at their real paths instead.
+        if real == "/system" {
+            for layer in layers {
+                let base = self.staging.layer_path(layer.as_str());
+                for name in ["product", "vendor", "system_ext"] {
+                    if std::fs::symlink_metadata(format!("{base}/{name}")).is_ok() {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    fn materialize(
+        &self,
+        node: &FsNode,
+        real: &str,
+        upper: &str,
+    ) -> bool {
+        let FsNode::Directory { children, .. } = node else {
+            return true;
+        };
+        for (name, child) in children {
+            if name == ".replace" {
+                continue;
+            }
+            let child_real = format!("{real}/{name}");
+            let child_upper = format!("{upper}/{name}");
+            match child {
+                FsNode::Directory { .. } => {
+                    if overlay_node_needs_upper(child, &self.module_mnt_prefix) {
+                        if !overlay_ensure_dir(&child_upper, &child_real) {
+                            return false;
+                        }
+                        if !self.materialize(child, &child_real, &child_upper) {
+                            return false;
+                        }
+                    }
+                }
+                FsNode::File { src } => {
+                    if src.as_str().starts_with(&self.module_mnt_prefix) {
+                        continue;
+                    }
+                    if !overlay_ensure_dir(upper, real) {
+                        return false;
+                    }
+                    let mut u = child_upper.clone();
+                    let dest = Utf8CStr::from_string(&mut u);
+                    if src.copy_to(dest).is_err() {
+                        return false;
+                    }
+                    if std::fs::symlink_metadata(&child_real).is_ok() {
+                        let mut r = child_real.clone();
+                        let r_c = Utf8CStr::from_string(&mut r);
+                        clone_attr(r_c, dest).log_ok();
+                    }
+                }
+                FsNode::MagiskLink => {
+                    if !overlay_ensure_dir(upper, real) {
+                        return false;
+                    }
+                    let target = if name == "supolicy" {
+                        Utf8CString::from("./magiskpolicy")
+                    } else {
+                        Utf8CString::from("./magisk")
+                    };
+                    let mut u = child_upper.clone();
+                    let u_c = Utf8CStr::from_string(&mut u);
+                    if u_c.create_symlink_to(&target).is_err() {
+                        return false;
+                    }
+                }
+                FsNode::Whiteout => {
+                    if !overlay_ensure_dir(upper, real) {
+                        return false;
+                    }
+                    if !overlay_create_whiteout(&child_upper) {
+                        return false;
+                    }
+                }
+                FsNode::Symlink { .. } => {}
+            }
+        }
+        true
+    }
+
+    fn mount_overlay(&mut self, real: &str, node: &FsNode) -> bool {
+        let FsNode::Directory { children, layers } = node else {
+            return false;
+        };
+        let mut lower_dirs = Vec::new();
+        for layer in layers {
+            let mapped = self.staging.layer_path(layer.as_str());
+            if Utf8CString::from(mapped.clone())
+                .get_attr()
+                .map(|a| a.is_dir())
+                .unwrap_or(false)
+            {
+                lower_dirs.push(mapped);
+            }
+        }
+        if lower_dirs.is_empty() {
+            return false;
+        }
+        let root_replace = children.contains_key(".replace");
+        if !root_replace {
+            lower_dirs.push(real.to_string());
+        }
+
+        let id = self.next_id;
+        self.next_id += 1;
+        let upper = format!("{}/u{id}", self.staging.root);
+        let work = format!("{}/w{id}", self.staging.root);
+        let upper_c = Utf8CString::from(upper.clone());
+        if upper_c.mkdirs(0o700).is_err() {
+            return false;
+        }
+        let work_c = Utf8CString::from(work.clone());
+        if work_c.mkdirs(0o700).is_err() {
+            upper_c.remove_all().ok();
+            return false;
+        }
+        let mut real_s = real.to_string();
+        let real_c = Utf8CStr::from_string(&mut real_s);
+        clone_attr(real_c, &upper_c).log_ok();
+
+        let mut ok = true;
+        if root_replace {
+            ok = overlay_create_whiteout(&format!("{upper}/.replace"));
+        }
+        if ok {
+            ok = self.materialize(node, real, &upper);
+        }
+        if !ok {
+            upper_c.remove_all().ok();
+            work_c.remove_all().ok();
+            return false;
+        }
+
+        let data = format!(
+            "lowerdir={},upperdir={},workdir={}",
+            lower_dirs.join(":"),
+            upper,
+            work
+        );
+        let mut data_s = data;
+        let data_c = Utf8CStr::from_string(&mut data_s);
+        let flags = overlay_mount_flags(real);
+        if nix::mount::mount(
+            Some(cstr!("overlay")),
+            real_c,
+            Some(cstr!("overlay")),
+            flags,
+            Some(data_c),
+        )
+        .is_err()
+        {
+            upper_c.remove_all().ok();
+            work_c.remove_all().ok();
+            return false;
+        }
+        info!("overlay: mounted module content on {real}");
+        self.mounted.push(real.to_string());
+        true
+    }
+
+    fn walk(&mut self, real: &str, node: &mut FsNode) {
+        if self.can_mount(real, node) && self.mount_overlay(real, node) {
+            *node = FsNode::new_dir();
+            return;
+        }
+        let FsNode::Directory { children, .. } = node else {
+            return;
+        };
+        for (name, child) in children.iter_mut() {
+            if matches!(child, FsNode::Directory { .. }) {
+                let child_real = format!("{real}/{name}");
+                self.walk(&child_real, child);
+            }
+        }
+    }
+}
+
+fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
+    let Some(staging) = OverlayStaging::create() else {
+        return;
+    };
+    let existing_targets: Vec<String> = parse_mount_info("self")
+        .into_iter()
+        .map(|MountInfo { target, .. }| target)
+        .collect();
+    let module_mnt_prefix = format!(
+        "{}/{}",
+        get_magisk_tmp().as_str(),
+        intl_path("modules")
+    );
+    let mut mounter = OverlayMounter {
+        staging,
+        existing_targets: &existing_targets,
+        module_mnt_prefix,
+        next_id: 0,
+        mounted: Vec::new(),
+    };
+    for (dir, root) in roots.iter_mut() {
+        let real = format!("/{dir}");
+        mounter.walk(&real, root);
+    }
+    if mounter.mounted.is_empty() {
+        // Nothing overlaid; clean up the unused staging directory.
+        let stage_root = mounter.staging.root.clone();
+        Utf8CString::from(stage_root).remove_all().ok();
+    } else {
+        info!(
+            "overlay: {} directory view(s) overlaid, Magic Mount handles the rest",
+            mounter.mounted.len()
+        );
     }
 }
 
@@ -603,14 +1052,14 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
             .filter_map(|c| c.as_os_str().to_str());
 
         let mut curr = match system {
-            FsNode::Directory { children } => children,
+            FsNode::Directory { children, .. } => children,
             _ => continue,
         };
 
         for dir in components {
             let node = curr.entry(dir.to_owned()).or_insert_with(FsNode::new_dir);
             match node {
-                FsNode::Directory { children } => curr = children,
+                FsNode::Directory { children, .. } => curr = children,
                 _ => continue 'path_loop,
             }
         }
@@ -624,7 +1073,7 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
     let node = system
         .children()
         .map(|c| c.entry("bin".to_string()).or_insert_with(FsNode::new_dir));
-    if let Some(FsNode::Directory { children }) = node {
+    if let Some(FsNode::Directory { children, .. }) = node {
         inject(children)
     }
 }
@@ -640,7 +1089,7 @@ fn inject_zygisk_bins(name: &str, system: &mut FsNode) {
         let lib = system
             .children()
             .map(|c| c.entry("lib".to_string()).or_insert_with(FsNode::new_dir));
-        if let Some(FsNode::Directory { children }) = lib {
+        if let Some(FsNode::Directory { children, .. }) = lib {
             let mut bin_path = cstr::buf::default().join_path(get_magisk_tmp());
 
             #[cfg(target_pointer_width = "64")]
@@ -670,7 +1119,7 @@ fn inject_zygisk_bins(name: &str, system: &mut FsNode) {
         let lib64 = system
             .children()
             .map(|c| c.entry("lib64".to_string()).or_insert_with(FsNode::new_dir));
-        if let Some(FsNode::Directory { children }) = lib64 {
+        if let Some(FsNode::Directory { children, .. }) = lib64 {
             let bin_path = cstr::buf::default()
                 .join_path(get_magisk_tmp())
                 .join_path("magisk");
@@ -968,7 +1417,7 @@ impl MagiskD {
         // tree and treat them as individual trees.
 
         let mut roots = BTreeMap::new(); /* mapOf(partition_name -> FsNode) */
-        if let FsNode::Directory { children } = &mut system {
+        if let FsNode::Directory { children, .. } = &mut system {
             for dir in SECONDARY_READ_ONLY_PARTITIONS {
                 // Only treat these nodes as root iff it is actually a directory in rootdir
                 if let Ok(attr) = dir.get_attr()
@@ -982,6 +1431,10 @@ impl MagiskD {
             }
         }
         roots.insert("system", system);
+
+        // Prefer clean OverlayFS views (mountinfo root "/") for module
+        // content; unhandled nodes fall back to Magic Mount below.
+        apply_overlay_mounts(&mut roots);
 
         drop(paths);
         let mut paths = MountPaths::new(&mut buf1, &mut buf2);

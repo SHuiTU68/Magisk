@@ -405,8 +405,19 @@ void ZygiskContext::app_specialize_pre() {
     if ((info_flags & UNMOUNT_MASK) == UNMOUNT_MASK) {
         ZLOGI("[%s] is on the denylist\n", process);
         flags |= DO_REVERT_UNMOUNT;
-    } else if (fd >= 0) {
-        run_modules_pre(module_fds);
+    } else {
+        // Apps without pre-granted root never need to see Magisk's runtime
+        // mounts (su, magisk, zygisk libraries). Force a runtime-only unmount
+        // while still injecting Zygisk modules normally.
+        const bool app_uid = to_app_id(args.app->uid) >= 10000;
+        const bool granted = (info_flags & +ZygiskStateFlags::ProcessGrantedRoot) != 0;
+        const bool manager = (info_flags & +ZygiskStateFlags::ProcessIsMagiskApp) != 0;
+        if (app_uid && !granted && !manager) {
+            flags |= DO_REVERT_UNMOUNT;
+        }
+        if (fd >= 0) {
+            run_modules_pre(module_fds);
+        }
     }
 }
 

@@ -42,5 +42,6 @@ int rm_list(int client);
 void ls_list(int client);
 
 bool proc_context_match(int pid, std::string_view context);
+bool ensure_logcat_monitor();
 void *logcat(void *arg);
 extern bool logcat_exit;

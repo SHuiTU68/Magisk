@@ -28,6 +28,19 @@ static unique_ptr<map<int, set<string_view>>> app_id_to_pkgs_;
 static pthread_mutex_t data_lock = PTHREAD_MUTEX_INITIALIZER;
 
 atomic<bool> denylist_enforced = false;
+static atomic<bool> logcat_started = false;
+
+bool ensure_logcat_monitor() {
+    if (MagiskD::Get().zygisk_enabled())
+        return true;
+    if (logcat_started.exchange(true))
+        return true;
+    if (new_daemon_thread(&logcat)) {
+        logcat_started = false;
+        return false;
+    }
+    return true;
+}
 
 static int get_app_id(const string &pkg) {
     if (pkg == ISOLATED_MAGIC)
@@ -343,11 +356,9 @@ int enable_deny() {
 
         denylist_enforced = true;
 
-        if (!MagiskD::Get().zygisk_enabled()) {
-            if (new_daemon_thread(&logcat)) {
-                denylist_enforced = false;
-                return DenyResponse::ERROR;
-            }
+        if (!ensure_logcat_monitor()) {
+            denylist_enforced = false;
+            return DenyResponse::ERROR;
         }
 
         // On Android Q+, also kill blastula pool and all app zygotes
@@ -371,6 +382,9 @@ int disable_deny() {
 }
 
 void initialize_denylist() {
+    // Runtime mount hiding for apps without pre-granted root is independent
+    // of DenyList; keep the process monitor alive even when DenyList is off.
+    ensure_logcat_monitor();
     if (!denylist_enforced) {
         if (MagiskD::Get().get_db_setting(DbEntryKey::DenylistConfig))
             enable_deny();

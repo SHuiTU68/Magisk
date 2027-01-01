@@ -2,6 +2,7 @@
 #include <android/log.h>
 #include <sys/syscall.h>
 #include <string>
+#include <string_view>
 #include <map>
 
 #include <core.hpp>
@@ -89,6 +90,19 @@ extern "C" {
 // zygote pid -> mnt ns
 static map<int, struct stat> zygote_map;
 bool logcat_exit;
+
+// MagiskSU no longer prompts dynamically (root is granted in the app ahead of
+// time), so applications that have not been granted root never need to see
+// Magisk's runtime mounts (su, magisk, zygisk libs). Hide them automatically
+// to keep SU binaries out of app mount namespaces; module content mounts stay
+// intact so fonts/themes continue to work everywhere.
+static bool should_hide_runtime(int uid, string_view proc) {
+    if (to_app_id(uid) < 10000) return false;
+    if (MagiskD::Get().uid_granted_root(uid)) return false;
+    if (proc == "com.topjohnwu.magisk" || proc.starts_with("com.topjohnwu.magisk:"))
+        return false;
+    return true;
+}
 
 static int read_ns(const int pid, struct stat *st) {
     char path[32];
@@ -182,7 +196,8 @@ static void process_main_buffer(struct log_msg *msg) {
         return;
     }
 
-    if (is_deny_target(entry.uid, cmdline)) {
+    if ((denylist_enforced && is_deny_target(entry.uid, cmdline)) ||
+        should_hide_runtime(entry.uid, cmdline)) {
         int pid = msg->entry.pid;
         revert(pid, cmdline, entry.uid);
     } else {
@@ -198,7 +213,8 @@ static void process_events_buffer(struct log_msg *msg) {
         auto am_proc_start = reinterpret_cast<const android_event_am_proc_start *>(event_data);
         auto proc = string_view(am_proc_start->process_name.data,
                                 am_proc_start->process_name.length);
-        if (is_deny_target(am_proc_start->uid.data, proc)) {
+        if ((denylist_enforced && is_deny_target(am_proc_start->uid.data, proc)) ||
+            should_hide_runtime(am_proc_start->uid.data, proc)) {
             int pid = am_proc_start->pid.data;
             if (fork_dont_care() == 0) {
                 int ppid = parse_ppid(pid);
@@ -263,10 +279,6 @@ static void process_events_buffer(struct log_msg *msg) {
 
         struct log_msg msg{};
         while (true) {
-            if (!denylist_enforced) {
-                break;
-            }
-
             if (android_logger_list_read(logger_list.get(), &msg) <= 0) {
                 break;
             }
@@ -280,10 +292,6 @@ static void process_events_buffer(struct log_msg *msg) {
                 default:
                     break;
             }
-        }
-
-        if (!denylist_enforced) {
-            break;
         }
 
         sleep(1);
