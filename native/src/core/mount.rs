@@ -302,18 +302,71 @@ pub(crate) fn is_revealing_module_mount(info: &MountInfo) -> bool {
     info.root.starts_with("/adb/modules") && info.target.starts_with("/apex/")
 }
 
-fn is_under_any(path: &str, prefixes: &[&str]) -> bool {
-    prefixes.iter().any(|p| !p.is_empty() && is_under(path, p))
+// Magisk's module root is bind-mounted at /adb/modules inside its tmpfs, while
+// the physical path is /data/adb/modules. Treat both spellings as equivalent so
+// a user hiding either one also matches mount records using the other.
+fn hide_path_aliases(path: &str) -> Vec<String> {
+    let mut aliases = vec![path.to_string()];
+    if let Some(rest) = path.strip_prefix("/adb/") {
+        aliases.push(format!("/data/adb/{rest}"));
+    } else if let Some(rest) = path.strip_prefix("/data/adb/") {
+        aliases.push(format!("/adb/{rest}"));
+    }
+    aliases
+}
+
+fn hide_path_matches(path: &str, hide_paths: &[&str]) -> bool {
+    if hide_paths.is_empty() || !path.starts_with('/') {
+        return false;
+    }
+    let aliases = hide_path_aliases(path);
+    hide_paths.iter().any(|hide| {
+        let hide = hide.trim_end_matches('/');
+        if hide.is_empty() {
+            return false;
+        }
+        aliases
+            .iter()
+            .any(|p| is_under(p.as_str(), hide) || p.contains(hide))
+    })
+}
+
+// OverlayFS records expose every layer in the mount options. A lowerdir such as
+// /adb/modules/... reveals module paths even when the mount root is "/".
+fn mount_option_paths(info: &MountInfo) -> Vec<&str> {
+    let mut out = Vec::new();
+    for opt in info.fs_option.split(',') {
+        if let Some((key, val)) = opt.split_once('=')
+            && matches!(key, "lowerdir" | "upperdir" | "workdir")
+        {
+            for part in val.split(':') {
+                if part.starts_with('/') {
+                    out.push(part);
+                }
+            }
+        }
+    }
+    out
 }
 
 fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
     if hide_paths.is_empty() {
         return false;
     }
-    // A hidden path matches either the mount root or the mount target, so the
-    // user can hide both "physical" sources (e.g. /adb/modules) and overlay
-    // targets (e.g. /system/fonts).
-    is_under_any(info.root.as_str(), hide_paths) || is_under_any(info.target.as_str(), hide_paths)
+    // Match every path-bearing mount field, plus overlay layer options, so that
+    // root/target/source/lowerdir leaks are all covered by the same setting.
+    hide_path_matches(&info.root, hide_paths)
+        || hide_path_matches(&info.target, hide_paths)
+        || hide_path_matches(&info.source, hide_paths)
+        || mount_option_paths(info)
+            .iter()
+            .any(|p| hide_path_matches(p, hide_paths))
+}
+
+/// Mounts that expose a module path (root=/adb/modules...) in a root-managed
+/// mount record, or explicitly match a user-configured hidden path.
+pub(crate) fn is_exposed_mount(info: &MountInfo, hide_paths: &[&str]) -> bool {
+    is_revealing_module_mount(info) || is_hidden_path(info, hide_paths)
 }
 
 // Decide which mounts must be removed from an unprivileged app's mount

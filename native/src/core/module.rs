@@ -1,7 +1,7 @@
 use crate::consts::{MODULEROOT, MODULEUPGRADE, intl_path};
 use crate::daemon::MagiskD;
 use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
-use crate::mount::{is_revealing_module_mount, setup_module_mount};
+use crate::mount::{get_hide_paths_rs, is_exposed_mount, setup_module_mount};
 use crate::resetprop::load_prop_file;
 use base::{
     DirEntry, Directory, FsPathBuilder, LoggedResult, MountInfo, OsResult, ResultExt,
@@ -568,16 +568,46 @@ fn overlay_normalize_path(path: &str) -> String {
     format!("/{}", out.join("/"))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayBackend {
+    // RAM-backed staging: zero flash writes, zero journal wear.
+    Tmpfs,
+    // Disk-backed staging: read-only lowerdir-only views only, no copy-up.
+    Ext4,
+}
+
+impl OverlayBackend {
+    fn as_str(self) -> &'static str {
+        match self {
+            OverlayBackend::Tmpfs => "tmpfs",
+            OverlayBackend::Ext4 => "ext4",
+        }
+    }
+}
+
 struct OverlayStaging {
     root: String,
     modules_link: String,
+    inject_root: String,
+    backend: OverlayBackend,
 }
 
 impl OverlayStaging {
-    // Verify that the kernel accepts a read-only lowerdir-only overlay mount.
-    // No upperdir/workdir is created, so this works even when tmpfs cannot be
-    // used as an overlay upper layer.
-    fn probe(root: &str) -> bool {
+    fn detect_backend(root: &str) -> Option<OverlayBackend> {
+        use nix::sys::statfs::{TMPFS_MAGIC, statfs};
+        let s = statfs(root).ok()?;
+        if s.filesystem_type() == TMPFS_MAGIC {
+            Some(OverlayBackend::Tmpfs)
+        } else {
+            // ext4/ext2/ext3 and other block-backed filesystems are treated
+            // conservatively as disk-backed to apply the same wear limits.
+            Some(OverlayBackend::Ext4)
+        }
+    }
+
+    // Probe either a full writable overlay (tmpfs upper/work) or a strictly
+    // read-only lowerdir-only overlay (ext4 fallback, no copy-up writes).
+    fn probe(root: &str, full: bool) -> bool {
         let lower = format!("{root}/p/l");
         let merged = format!("{root}/p/m");
         let lower_c = Utf8CString::from(lower.clone());
@@ -586,7 +616,21 @@ impl OverlayStaging {
             warn!("overlay: unable to create probe directories under {root}");
             return false;
         }
-        let mut data = format!("lowerdir={lower}");
+        let upper = format!("{root}/p/u");
+        let work = format!("{root}/p/w");
+        let data = if full {
+            if Utf8CString::from(upper.clone()).mkdirs(0o755).is_err()
+                || Utf8CString::from(work.clone()).mkdirs(0o755).is_err()
+            {
+                warn!("overlay: unable to create tmpfs upper/work probe under {root}");
+                Utf8CString::from(format!("{root}/p")).remove_all().ok();
+                return false;
+            }
+            format!("lowerdir={lower},upperdir={upper},workdir={work}")
+        } else {
+            format!("lowerdir={lower}")
+        };
+        let mut data = data;
         let data_c = Utf8CStr::from_string(&mut data);
         let mut merged_s = merged;
         let merged_s_c = Utf8CStr::from_string(&mut merged_s);
@@ -603,7 +647,7 @@ impl OverlayStaging {
                 true
             }
             Err(e) => {
-                warn!("overlay: lowerdir-only probe mount failed under {root} ({e:?})");
+                warn!("overlay: probe mount failed under {root} ({e:?})");
                 false
             }
         };
@@ -611,7 +655,11 @@ impl OverlayStaging {
         ok
     }
 
-    fn prepare(root: &str) -> Option<Self> {
+    fn prepare(root: &str, expected: OverlayBackend) -> Option<Self> {
+        let backend = Self::detect_backend(root)?;
+        if backend != expected {
+            return None;
+        }
         let root_c = Utf8CString::from(root.to_string());
         if root_c.mkdirs(0o755).is_err() {
             warn!("overlay: unable to create staging directory {root}");
@@ -624,42 +672,103 @@ impl OverlayStaging {
             link_c.remove().ok();
             if link_c.create_symlink_to(&target).is_err() {
                 warn!("overlay: unable to create neutral module link {link}");
-                root_c.remove_all().ok();
                 return None;
             }
         }
-        if !Self::probe(root) {
-            root_c.remove_all().ok();
+        // Full upper/work probe on tmpfs only; disk-backed staging is strictly
+        // lowerdir-only to avoid copy-up writes and ext4 journal wear.
+        if !Self::probe(root, backend == OverlayBackend::Tmpfs) {
             return None;
         }
+        // Runtime injections (su/magisk/zygisk libs) are materialized on tmpfs
+        // whenever possible so ext4 never sees per-boot metadata churn.
+        let tmp_inject = format!(
+            "{}/{}",
+            get_magisk_tmp().as_str(),
+            intl_path("overlay_inject")
+        );
+        let inject_root = if backend == OverlayBackend::Tmpfs
+            || Utf8CString::from(tmp_inject.clone()).mkdirs(0o755).is_ok()
+        {
+            tmp_inject
+        } else {
+            format!("{root}/inject")
+        };
         Some(OverlayStaging {
             root: root.to_string(),
             modules_link: link,
+            inject_root,
+            backend,
         })
     }
 
     fn create() -> Option<Self> {
-        let mut seed = [0u8; 4];
-        if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-            use std::io::Read;
-            let _ = f.read_exact(&mut seed);
+        let tmp = get_magisk_tmp();
+        let tmp_root = format!("{}/{}", tmp.as_str(), intl_path("overlay"));
+        // 1. Preferred: tmpfs (RAM) with full writable overlay support.
+        if let Some(staging) = Self::prepare(&tmp_root, OverlayBackend::Tmpfs) {
+            Self::record_backend(staging.backend);
+            info!(
+                "overlay: using tmpfs backend at {} (no flash writes)",
+                staging.root
+            );
+            return Some(staging);
         }
-        let val = u32::from_le_bytes(seed) & 0xFFFFFF;
-        let name = format!("ov_{val:06x}");
+        // 2. tmpfs mount with a bounded size if the inherited magisk tmpfs is
+        //    too small or the kernel rejected its overlay upper layer.
+        let bounded = format!("{}/{}", tmp.as_str(), intl_path("overlay_tmpfs"));
+        let bounded_c = Utf8CString::from(bounded.clone());
+        let mut bounded_s = bounded.clone();
+        let bounded_s_c = Utf8CStr::from_string(&mut bounded_s);
+        if bounded_c.mkdirs(0o755).is_ok()
+            && nix::mount::mount(
+                Some(cstr!("tmpfs")),
+                bounded_s_c,
+                Some(cstr!("tmpfs")),
+                MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOATIME | MsFlags::MS_NODIRATIME,
+                Some(cstr!("size=48m,mode=700")),
+            )
+            .is_ok()
+        {
+            if let Some(staging) = Self::prepare(&bounded, OverlayBackend::Tmpfs) {
+                Self::record_backend(staging.backend);
+                info!(
+                    "overlay: using bounded tmpfs backend at {} (no flash writes)",
+                    staging.root
+                );
+                return Some(staging);
+            }
+            bounded_c.unmount().ok();
+        }
+        // 3. Fallback: disk-backed (ext4/f2fs). Reuse a fixed staging name so
+        //    repeated boots do not churn directory metadata / ext4 journal.
+        let fixed = "magisk_ov";
         let candidates = [
-            format!("/mnt/vendor/{name}"),
-            format!("/mnt/{name}"),
-            format!("/data/local/tmp/{name}"),
-            format!("{}/{}", get_magisk_tmp().as_str(), intl_path("overlay")),
+            format!("/mnt/vendor/{fixed}"),
+            format!("/mnt/{fixed}"),
+            format!("/data/local/tmp/{fixed}"),
         ];
         for root in candidates {
-            if let Some(staging) = Self::prepare(&root) {
-                info!("overlay: using staging directory {}", staging.root);
+            if let Some(staging) = Self::prepare(&root, OverlayBackend::Ext4) {
+                Self::record_backend(staging.backend);
+                info!(
+                    "overlay: using ext4-compatible read-only backend at {} (noatime/nodiratime, no upperdir)",
+                    staging.root
+                );
                 return Some(staging);
             }
         }
         warn!("overlay: no usable staging directory; falling back to Magic Mount");
         None
+    }
+
+    fn record_backend(backend: OverlayBackend) {
+        let path = format!(
+            "{}/{}",
+            get_magisk_tmp().as_str(),
+            intl_path("overlay_backend")
+        );
+        let _ = std::fs::write(path, backend.as_str());
     }
 
     fn layer_path(&self, layer: &str) -> String {
@@ -768,7 +877,13 @@ fn materialize_inject_nodes(
 }
 
 fn overlay_mount_flags(real: &str) -> MsFlags {
-    let mut flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+    // Always disable access-time updates: on ext4/f2fs lower layers this avoids
+    // a metadata write (and journal commit) on every read of an overlaid file.
+    let mut flags = MsFlags::MS_RDONLY
+        | MsFlags::MS_NOSUID
+        | MsFlags::MS_NODEV
+        | MsFlags::MS_NOATIME
+        | MsFlags::MS_NODIRATIME;
     for info in parse_mount_info("self") {
         if info.target == real {
             for opt in info.fs_option.split(',') {
@@ -925,14 +1040,10 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
         get_magisk_tmp().as_str(),
         intl_path("modules")
     );
-    let inject_root = format!(
-        "{}/{}/",
-        get_magisk_tmp().as_str(),
-        intl_path("overlay_inject")
-    );
-    Utf8CString::from(inject_root.trim_end_matches('/').to_string())
-        .remove_all()
-        .ok();
+    // Injections are staged on tmpfs whenever possible so ext4 backends stay
+    // read-only; clear any stale contents from a previous boot.
+    let inject_root = staging.inject_root.clone();
+    Utf8CString::from(inject_root.clone()).remove_all().ok();
     let mut mounter = OverlayMounter {
         staging,
         existing_targets: &existing_targets,
@@ -952,9 +1063,13 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
             mounter.mounted.len()
         );
     }
-    // Staging only contained the neutral symlink used as lowerdir path; the
-    // kernel already resolved the actual lower layers when mounting.
+    // Staging only contained the neutral symlink / injection layer used as
+    // lowerdir paths; the kernel already resolved the actual lower layers
+    // when mounting. Detach the bounded tmpfs mount before removing it.
     let stage_root = mounter.staging.root.clone();
+    if stage_root.ends_with(intl_path("overlay_tmpfs").as_str()) {
+        Utf8CString::from(stage_root.clone()).unmount().ok();
+    }
     Utf8CString::from(stage_root).remove_all().ok();
 }
 
@@ -1121,46 +1236,113 @@ pub fn apply_su_hidden(enable: bool) {
     }();
 }
 
-fn unmount_revealing_mounts() {
-    let mounts = parse_mount_info("self");
-    for mount in mounts.iter().filter(|m| is_revealing_module_mount(m)) {
-        let target = Utf8CString::from(mount.target.clone());
-        if target.unmount().is_ok() {
-            info!("mount: unexposed apex module bind at {}", mount.target);
-        } else {
-            warn!("mount: failed to unexpose apex module bind at {}", mount.target);
-        }
+// Never detach a base system partition or any mount whose root is "/", even if
+// the user configured a broad hidden path such as "/data" or "/system".
+fn is_safe_to_unexpose(info: &base::MountInfo, hide_paths: &[&str]) -> bool {
+    const PROTECTED: [&str; 8] = [
+        "/", "/system", "/vendor", "/product", "/system_ext", "/data", "/apex", "/mnt",
+    ];
+    if info.root == "/" || PROTECTED.contains(&info.target.as_str()) {
+        return false;
     }
+    is_exposed_mount(info, hide_paths)
 }
 
-/// Remove module bind mounts into /apex after module scripts have finished.
-/// Android 17+ zygote_next isolated native services inherit init's mount
-/// namespace (not the app namespace), so the Zygisk unshare hook never runs
-/// for them and mounts merely hidden in our namespace remain visible to
-/// Duck Detector. We therefore:
-///  1. clean our own namespace, and
-///  2. fork a short-lived helper that enters /proc/1/ns/mnt and removes the
-///     same root=/adb/modules/... binds directly from init's namespace.
-pub fn unexpose_apex_module_mounts() {
-    unmount_revealing_mounts();
+fn unmount_exposed_mounts(hide_paths: &[&str]) -> usize {
+    let mounts = parse_mount_info("self");
+    let mut targets: Vec<String> = mounts
+        .iter()
+        .filter(|m| is_safe_to_unexpose(m, hide_paths))
+        .map(|m| m.target.clone())
+        .collect();
+    // Deepest targets first so child binds are detached before their parents.
+    targets.sort_by_key(|t| std::cmp::Reverse(t.len()));
+    let mut count = 0;
+    for target in targets {
+        let target = Utf8CString::from(target);
+        if target.unmount().is_ok() {
+            info!("mount: unexposed root mount at {}", target);
+            count += 1;
+        } else {
+            warn!("mount: failed to unexpose root mount at {}", target);
+        }
+    }
+    count
+}
 
+/// Remove root-managed / module-exposing mounts after module scripts have
+/// finished. Android 17+ zygote_next isolated native services inherit init's
+/// mount namespace (not the app namespace), so the Zygisk unshare hook never
+/// runs for them and mounts merely hidden in our namespace remain visible to
+/// Duck Detector. We clean our own namespace and fork a short-lived helper
+/// that enters /proc/1/ns/mnt to remove the same root=/adb/modules/... binds
+/// (and any user hidden path) directly from init's namespace.
+///
+/// Returns (daemon_namespace_removed, init_namespace_removed).
+pub fn unexpose_hidden_mounts() -> (usize, usize) {
+    let hide_str = get_hide_paths_rs();
+    let hide_paths: Vec<&str> = hide_str
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    let count = unmount_exposed_mounts(&hide_paths);
+
+    let mut init_count = 0;
     match unsafe { libc::fork() } {
         0 => {
             if let Ok(file) = std::fs::File::open("/proc/1/ns/mnt")
                 && unsafe { libc::setns(file.as_raw_fd(), libc::CLONE_NEWNS) } == 0
             {
-                unmount_revealing_mounts();
+                let n = unmount_exposed_mounts(&hide_paths);
+                unsafe { libc::_exit(n.min(250) as i32) };
             } else {
                 warn!("mount: unable to enter init mount namespace");
             }
-            unsafe { libc::_exit(0) };
+            unsafe { libc::_exit(255) };
         }
         -1 => warn!("mount: failed to fork init namespace cleanup helper"),
         pid => {
             let mut status = 0;
             unsafe { libc::waitpid(pid, &mut status, 0) };
+            if libc::WIFEXITED(status) {
+                let code = libc::WEXITSTATUS(status);
+                if code == 255 {
+                    warn!("mount: init namespace cleanup failed");
+                } else {
+                    init_count = code as usize;
+                }
+            }
         }
     }
+    (count, init_count)
+}
+
+/// Backend chosen at boot ("tmpfs", "ext4", or "uninitialized").
+pub fn overlay_backend_status() -> String {
+    let path = format!(
+        "{}/{}",
+        get_magisk_tmp().as_str(),
+        intl_path("overlay_backend")
+    );
+    std::fs::read_to_string(path)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "uninitialized".to_string())
+}
+
+/// List root-exposing mounts still visible in the daemon namespace (diagnostics).
+pub fn list_exposed_mounts() -> Vec<String> {
+    let hide_str = get_hide_paths_rs();
+    let hide_paths: Vec<&str> = hide_str
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    parse_mount_info("self")
+        .into_iter()
+        .filter(|m| is_exposed_mount(m, &hide_paths))
+        .map(|m| format!("{} [{}; root={}; source={}; opts={}]", m.target, m.fs_type, m.root, m.source, m.fs_option))
+        .collect()
 }
 
 pub fn sanitize_exposed_mounts() {

@@ -174,7 +174,7 @@ impl MagiskD {
         self.handle_modules();
         clean_mounts();
         crate::module::sanitize_exposed_mounts();
-        crate::module::unexpose_apex_module_mounts();
+        crate::module::unexpose_hidden_mounts();
 
         false
     }
@@ -188,7 +188,7 @@ impl MagiskD {
             exec_module_scripts(cstr!("service"), module_list);
         }
         crate::module::sanitize_exposed_mounts();
-        crate::module::unexpose_apex_module_mounts();
+        crate::module::unexpose_hidden_mounts();
     }
 
     fn boot_complete(&self) {
@@ -213,8 +213,15 @@ impl MagiskD {
             self.zygisk.lock().reset(true);
         }
         // Modules that mount dex2oat wrappers during zygote startup may only
-        // appear after late_start; clean those from init's namespace too.
-        crate::module::unexpose_apex_module_mounts();
+        // appear after late_start; clean those from init's namespace too, and
+        // repeat once zygote/system_server have finished their first mounts.
+        crate::module::unexpose_hidden_mounts();
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(8));
+            crate::module::unexpose_hidden_mounts();
+            std::thread::sleep(std::time::Duration::from_secs(20));
+            crate::module::unexpose_hidden_mounts();
+        });
     }
 
     pub fn boot_stage_handler(&self, client: UnixStream, code: RequestCode) {

@@ -160,7 +160,7 @@
     <string name="settings_su_hidden_summary">Remove the fixed su symlink (/sbin/su, /debug_ramdisk/su). Granted apps including Termux can still use `su` from PATH to obtain root; ungranted apps and detectors cannot see su. Grant Termux in Superuser first. Enabled by default, takes effect after reboot.</string>
     <string name="settings_su_hidden_failed">Failed to update secure su mode</string>
     <string name="settings_hide_paths">Hidden mount paths</string>
-    <string name="settings_hide_paths_summary">Only hides mount records in /proc/self/mountinfo: mounts whose root or target starts with these prefixes are unmounted in unprivileged app namespaces. Use mount paths such as /adb/modules; app data directories do not hide packages.</string>
+    <string name="settings_hide_paths_summary">Matches mount root, target, source and OverlayFS lowerdir (/data/adb and /adb are equivalent), cleaning both app and init namespaces. Use mount paths such as /adb/modules; app data directories do not hide packages. Run magisk --hide-path diag to inspect leftovers.</string>
     <string name="settings_hide_paths_empty">No hidden paths configured</string>
     <string name="settings_hide_paths_add">Add hidden path</string>
     <string name="settings_hide_paths_add_hint">Mount path prefix, e.g. /adb/modules</string>

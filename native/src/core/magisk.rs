@@ -30,9 +30,10 @@ Options:
    load --list               list loaded and available kernel modules
    load --unload MODULE      unload a loaded kernel module
    --avc-spoof on|off|status toggle AVC log spoofing (avc_spoof.ko)
-   --hide-path ls|add|rm|clear
+   --hide-path ls|add PATH|rm PATH|clear|diag hide mount paths and clean /proc/self/mountinfo leaks
                              manage mount paths hidden from app namespaces
    --su-hidden on|off|status secure su mode: hide fixed su path, keep su working for granted apps
+   --overlay-status             show OverlayFS staging backend (tmpfs preferred, ext4 fallback)
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -88,6 +89,7 @@ enum MagiskAction {
     AvcSpoof(AvcSpoof),
     HidePath(HidePath),
     SuHidden(SuHidden),
+    OverlayStatus(OverlayStatus),
     PreInitDevice(PreInitDevice),
 }
 
@@ -235,6 +237,10 @@ struct SuHidden {
 }
 
 #[derive(FromArgs)]
+#[argh(subcommand, name = "--overlay-status")]
+struct OverlayStatus {}
+
+#[derive(FromArgs)]
 #[argh(subcommand, name = "--preinit-device")]
 struct PreInitDevice {}
 
@@ -356,6 +362,20 @@ impl MagiskAction {
             SuHidden(self::SuHidden { action }) => {
                 return Ok(su_hidden_cli(&action));
             }
+            OverlayStatus(_) => {
+                let backend = crate::module::overlay_backend_status();
+                println!("overlay-backend: {backend}");
+                match backend.as_str() {
+                    "tmpfs" => println!(
+                        "overlay: RAM-backed staging; zero flash writes, zero ext4 journal wear"
+                    ),
+                    "ext4" => println!(
+                        "overlay: read-only lowerdir-only on disk; noatime/nodiratime, no upperdir/workdir, runtime injections on tmpfs"
+                    ),
+                    _ => println!("overlay: not initialized or Magic Mount fallback"),
+                }
+                return Ok(0);
+            }
             PreInitDevice(_) => {
                 let name = find_preinit_device();
                 if name.is_empty() {
@@ -449,6 +469,21 @@ fn normalize_hide_path(path: &str) -> Option<String> {
 
 fn hide_path_cli(action: &str, path: Option<&str>) -> i32 {
     match action {
+        "diag" => {
+            let (daemon_removed, init_removed) = crate::module::unexpose_hidden_mounts();
+            println!("hide-path: unexposed {daemon_removed} mount(s) in daemon namespace");
+            println!("hide-path: unexposed {init_removed} mount(s) in init namespace");
+            let remaining = crate::module::list_exposed_mounts();
+            if remaining.is_empty() {
+                println!("hide-path: no root-exposing mounts remain");
+            } else {
+                println!("hide-path: {} root-exposing mount(s) remain:", remaining.len());
+                for line in remaining {
+                    println!("  {line}");
+                }
+            }
+            0
+        }
         "ls" | "list" => {
             let sql = "SELECT path FROM hide_paths ORDER BY path".to_string();
             match db_exec_sql(&sql) {
@@ -533,7 +568,7 @@ fn hide_path_cli(action: &str, path: Option<&str>) -> i32 {
             }
         }
         _ => {
-            eprintln!("Usage: magisk --hide-path ls|add PATH|rm PATH|clear");
+            eprintln!("Usage: magisk --hide-path ls|add PATH|rm PATH|clear|diag");
             1
         }
     }
