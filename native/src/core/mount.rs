@@ -287,18 +287,17 @@ fn is_magisk_mount(info: &MountInfo) -> bool {
     false
 }
 
-// Mount records that only carry module content (the files provided by
-// installed modules: fonts, overlays, apps, media, configs, ...). These are
-// kept mounted for denylisted apps so that themes/fonts keep working there;
-// only Magisk's own runtime mounts are removed.
-fn keep_module_mount(info: &MountInfo) -> bool {
-    if is_magisk_runtime_dir(&info.target) {
-        return false;
-    }
-    if info.root.starts_with("/adb/modules") {
+// Decide which mounts must be removed from a denylisted app's mount
+// namespace. Only Magisk's own runtime mounts (the Magisk tmpfs itself and
+// the injected su/magisk/resetprop/zygisk libraries under runtime dirs) are
+// removed. Module content mounts - fonts, theme overlays, configs, and the
+// read-only OverlayFS views created in module.rs - are left completely
+// untouched so fonts and theme modules keep working inside denylisted apps.
+fn should_unmount_mount(info: &MountInfo, magisk_tmp: &str) -> bool {
+    if !magisk_tmp.is_empty() && is_under(&info.target, magisk_tmp) {
         return true;
     }
-    info.fs_type == "tmpfs" && info.root == info.target && is_real_partition_path(&info.target)
+    is_magisk_runtime_dir(&info.target) && is_magisk_mount(info)
 }
 
 pub fn revert_unmount(pid: i32) {
@@ -310,18 +309,18 @@ pub fn revert_unmount(pid: i32) {
     }
 
     let mut targets = Vec::new();
+    let magisk_tmp = get_magisk_tmp();
+    let magisk_tmp = magisk_tmp.as_str();
 
-    // Unmount Magisk tmpfs and mounts from module files. Module content
-    // mounts stay in place so themes/fonts keep working in denylisted apps.
+    // Whitelist semantics: unmount only Magisk runtime mounts and keep every
+    // other mount (module content, overlays, mirror mounts) in place so
+    // themes/fonts keep working in denylisted apps.
     for info in parse_mount_info("self") {
-        if !is_magisk_mount(&info) {
-            continue;
-        }
-        if keep_module_mount(&info) {
+        if should_unmount_mount(&info, magisk_tmp) {
+            targets.push(info.target);
+        } else if is_magisk_mount(&info) {
             debug!("denylist: keeping module mount ({})", info.target);
-            continue;
         }
-        targets.push(info.target);
     }
 
     if targets.is_empty() {

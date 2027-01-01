@@ -21,19 +21,19 @@ OverlayFS 视图：
 - 每个目标目录一个 overlay 挂载，例如 `/system/fonts`：
   `mount -t overlay overlay /system/fonts -o ro,nosuid,nodev,lowerdir=<staging>/m/<模块>/system/fonts:/system/fonts`
 - 模块目录直接作为 lowerdir，不复制大文件（字体、主题 APK 等）。
-- 运行期由 Magisk 注入的文件（`su`、`magisk`、Zygisk 库、`MagiskLink` 符号链接、
-  whiteout、`.replace`）才写入小型 upperdir。
+- 使用只读的 lowerdir-only OverlayFS 挂载，不创建 upperdir/workdir，也不依赖
+  tmpfs/ext4 作为 upper 文件系统的支持性探测。
 - `lowerdir` 通过中性路径 `<staging>/m` 指向 `/data/adb/modules`，mountinfo 中不再出现
   `/adb/modules`；overlay 挂载的 `root` 为 `/`，不会触发基于 root 字段的挂载检测。
+- staging 目录只用于临时存放中性符号链接（优先 `/mnt/vendor`、`/mnt`，其次
+  `/data/local/tmp`、Magisk tmpfs），挂载完成后立即清理；内核已经解析 lowerdir，
+  清理不影响已挂载视图。旧版本遗留的 `/data/adb/.magisk_overlay` 会在启动时清理。
+- 启动时会实际挂载一个最小 lowerdir-only OverlayFS 验证内核支持；失败时输出
+  `overlay: ...` 警告日志并回退。
 - OverlayFS 挂载在 DenyList / isolated 进程中也保留，因此字体、主题在所有应用里继续生效。
-- 启动时会实际探测当前 staging 是否支持作为 overlay upper/work：
-  - 先尝试 tmpfs 候选目录（`/mnt/vendor`、Magisk tmpfs），真实挂载一个最小 OverlayFS
-    再卸载，验证内核允许 tmpfs 作为 upperdir；
-  - 如果 tmpfs 不支持（例如缺少 `d_type`/xattr 支持）或探测失败，自动改用 `/data`
-    的 ext4/f2fs 分区（`/data/adb/.magisk_overlay`）作为 staging，并在下次启动时清理旧目录；
-  - 如果 ext4 也不可用才回退到 Magic Mount。
-- 任何自动条件不满足时（内核不支持 OverlayFS、tmpfs/ext4 staging 探测失败、目录下有
-  现成子挂载、路径包含深层 `.replace` 等）会自动逐目录回退到原有 Magic Mount，不会影响启动。
+- 含 Magisk 运行时注入（`su`、`magisk`、Zygisk 库、`MagiskLink` 符号链接）、whiteout、
+  `.replace`，或目录下有现成子挂载/非目录目标时，会自动逐目录回退到原有 Magic Mount，
+  不影响启动。
 
 ### 2. 未授权 root 的应用自动隐藏运行时挂载
 
@@ -51,9 +51,12 @@ root 的普通应用/isolated 进程**自动执行运行时卸载：
 
 ### 3. DenyList 应用
 
-`native/src/core/mount.rs` 的 `revert_unmount()` 仍保留模块内容挂载、卸载 Magisk 运行时
-挂载。OverlayFS 视图的 mountinfo 本身没有 `/adb/modules` root 字段，且不受
-`revert_unmount()` 影响，因此在 DenyList 应用里也保持可见，保证主题和字体正常。
+`native/src/core/mount.rs` 的 `revert_unmount()` 采用白名单语义：只卸载 Magisk tmpfs
+目录下的挂载以及 `/system/bin`、`/system/lib*`、`/vendor/bin`、`/vendor/lib*`、
+`/product/bin`、`/product/lib*`、`/system_ext/bin` 等运行时目录里的 Magisk 挂载，
+其余挂载（OverlayFS 视图、字体/主题等模块内容、镜像挂载）全部保留。OverlayFS 视图的
+mountinfo 本身没有 `/adb/modules` root 字段，且不受 `revert_unmount()` 影响，因此在
+DenyList 应用里也保持可见，保证主题和字体正常。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的

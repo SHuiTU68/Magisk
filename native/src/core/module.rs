@@ -10,7 +10,6 @@ use base::{
 };
 use nix::fcntl::OFlag;
 use nix::mount::MsFlags;
-use nix::sys::stat::{Mode, SFlag, mknod};
 use nix::unistd::UnlinkatFlags;
 use std::collections::BTreeMap;
 use std::os::fd::IntoRawFd;
@@ -512,47 +511,41 @@ impl FsNode {
 // is "/adb/modules/<module>/...". Detection tools treat those root fields as
 // a direct root-managed mount token, and per-process DenyList unmounting
 // cannot hide them from isolated processes that inherit init's mount
-// namespace. We instead mount one read-only OverlayFS view per modified
-// directory, using the module directories directly as lower layers:
+// namespace.
+//
+// For pure module content directories (fonts, theme overlays, configs, ...)
+// we mount a read-only, lowerdir-only OverlayFS view using the module
+// directories directly as lower layers:
 //
 //   overlay on /system/fonts
 //     lowerdir=<staging>/m/<module>/system/fonts:/system/fonts
 //
-// The mountinfo root of an OverlayFS mount is "/", so the exposed root token
-// disappears while fonts/themes keep working everywhere (including DenyList
-// and isolated processes). Runtime-only files (su/magisk/zygisk) are copied
-// into the tiny upper layer so Magic Mount is not used for overlaid dirs.
-// Any failure transparently falls back to the original Magic Mount path.
+// A lowerdir-only overlay does not need an upper/work layer, so it works on
+// any kernel with basic overlayfs support and does not depend on tmpfs or
+// ext4 upperdir validation. The mountinfo root of an OverlayFS mount is "/",
+// so the exposed root token disappears while fonts/themes keep working
+// everywhere. Because the result is a plain overlayfs mount it is also never
+// removed by the DenyList unmount pass, so fonts and theme modules keep
+// working inside denylisted apps. Runtime-only directories (su/magisk/zygisk
+// injection, whiteouts, .replace) stay on Magic Mount and are stripped by the
+// DenyList unmount pass. Any failure transparently falls back to Magic Mount.
 // ---------------------------------------------------------------------------
 
 const OVERLAY_SKIP_ROOTS: [&str; 5] = [
     "/system", "/product", "/vendor", "/system_ext", "/data",
 ];
 
-const OVERLAY_DATA_STAGING_BASE: &str = "/data/adb/.magisk_overlay";
-static OVERLAY_DATA_CLEANED: AtomicBool = AtomicBool::new(false);
+// Legacy upperdir staging directory from earlier builds; clean it up on boot.
+const LEGACY_OVERLAY_STAGING_BASE: &str = "/data/adb/.magisk_overlay";
+static LEGACY_OVERLAY_CLEANED: AtomicBool = AtomicBool::new(false);
 
-fn cleanup_overlay_data_staging() {
-    if !OVERLAY_DATA_CLEANED.swap(true, Ordering::AcqRel) {
-        Utf8CString::from(OVERLAY_DATA_STAGING_BASE.to_string())
-            .remove_all()
-            .ok();
+fn cleanup_legacy_overlay_staging() {
+    if !LEGACY_OVERLAY_CLEANED.swap(true, Ordering::AcqRel) {
+        let path = Utf8CString::from(LEGACY_OVERLAY_STAGING_BASE.to_string());
+        if path.exists() {
+            path.remove_all().ok();
+        }
     }
-}
-
-fn overlay_kernel_supported() -> bool {
-    std::fs::read_to_string("/proc/filesystems")
-        .map(|s| {
-            s.lines()
-                .any(|line| line.split_whitespace().last() == Some("overlay"))
-        })
-        .unwrap_or(false)
-}
-
-fn overlay_fs_type(path: &str) -> Option<String> {
-    parse_mount_info("self")
-        .into_iter()
-        .find_map(|info| (info.target == path).then_some(info.fs_type))
 }
 
 fn overlay_normalize_path(path: &str) -> String {
@@ -575,65 +568,61 @@ struct OverlayStaging {
 }
 
 impl OverlayStaging {
-    // Actually mount a tiny OverlayFS using the candidate staging directory as
-    // upper/work. This catches kernels where overlayfs exists but refuses a
-    // tmpfs upper layer (missing d_type/xattr support), so callers can switch
-    // to the ext4 staging fallback instead of failing every module directory.
+    // Verify that the kernel accepts a read-only lowerdir-only overlay mount.
+    // No upperdir/workdir is created, so this works even when tmpfs cannot be
+    // used as an overlay upper layer.
     fn probe(root: &str) -> bool {
-        let probe = format!("{root}/probe");
-        let probe_c = Utf8CString::from(probe.clone());
-        if probe_c.mkdirs(0o700).is_err() {
+        let lower = format!("{root}/p/l");
+        let merged = format!("{root}/p/m");
+        let lower_c = Utf8CString::from(lower.clone());
+        let merged_c = Utf8CString::from(merged.clone());
+        if lower_c.mkdirs(0o755).is_err() || merged_c.mkdirs(0o755).is_err() {
+            warn!("overlay: unable to create probe directories under {root}");
             return false;
         }
-        let lower = format!("{probe}/l");
-        let upper = format!("{probe}/u");
-        let work = format!("{probe}/w");
-        let merged = format!("{probe}/m");
-        let mut ok = true;
-        for dir in [&lower, &upper, &work, &merged] {
-            let dir_c = Utf8CString::from(dir.clone());
-            if dir_c.mkdirs(0o700).is_err() {
-                ok = false;
-                break;
+        let mut data = format!("lowerdir={lower}");
+        let data_c = Utf8CStr::from_string(&mut data);
+        let mut merged_s = merged;
+        let merged_s_c = Utf8CStr::from_string(&mut merged_s);
+        let flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+        let ok = match nix::mount::mount(
+            Some(cstr!("overlay")),
+            merged_s_c,
+            Some(cstr!("overlay")),
+            flags,
+            Some(data_c),
+        ) {
+            Ok(()) => {
+                let _ = merged_s_c.unmount();
+                true
             }
-        }
-        if ok {
-            let mut data = format!("lowerdir={lower},upperdir={upper},workdir={work}");
-            let data_c = Utf8CStr::from_string(&mut data);
-            let mut merged_s = merged.clone();
-            let merged_c = Utf8CStr::from_string(&mut merged_s);
-            let flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
-            ok = nix::mount::mount(
-                Some(cstr!("overlay")),
-                merged_c,
-                Some(cstr!("overlay")),
-                flags,
-                Some(data_c),
-            )
-            .is_ok();
-            if ok {
-                ok = merged_c.unmount().is_ok();
+            Err(e) => {
+                warn!("overlay: lowerdir-only probe mount failed under {root} ({e:?})");
+                false
             }
-        }
-        if probe_c.remove_all().is_err() {
-            ok = false;
-        }
+        };
+        Utf8CString::from(format!("{root}/p")).remove_all().ok();
         ok
     }
 
     fn prepare(root: &str) -> Option<Self> {
         let root_c = Utf8CString::from(root.to_string());
         if root_c.mkdirs(0o755).is_err() {
-            return None;
-        }
-        if !Self::probe(root) {
-            root_c.remove_all().ok();
+            warn!("overlay: unable to create staging directory {root}");
             return None;
         }
         let link = format!("{root}/m");
         let link_c = Utf8CString::from(link.clone());
         let target = Utf8CString::from(MODULEROOT);
         if link_c.create_symlink_to(&target).is_err() {
+            link_c.remove().ok();
+            if link_c.create_symlink_to(&target).is_err() {
+                warn!("overlay: unable to create neutral module link {link}");
+                root_c.remove_all().ok();
+                return None;
+            }
+        }
+        if !Self::probe(root) {
             root_c.remove_all().ok();
             return None;
         }
@@ -644,63 +633,26 @@ impl OverlayStaging {
     }
 
     fn create() -> Option<Self> {
-        if !overlay_kernel_supported() {
-            return None;
-        }
         let mut seed = [0u8; 4];
         if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
             use std::io::Read;
             let _ = f.read_exact(&mut seed);
         }
         let val = u32::from_le_bytes(seed) & 0xFFFFFF;
-        let name = format!("my_{val:06x}");
-        let fallback_base = format!(
-            "{}/{}",
-            get_magisk_tmp().as_str(),
-            intl_path("overlay")
-        );
-        let tmpfs_candidates = [
+        let name = format!("ov_{val:06x}");
+        let candidates = [
             format!("/mnt/vendor/{name}"),
-            format!("{fallback_base}/{name}"),
+            format!("/mnt/{name}"),
+            format!("/data/local/tmp/{name}"),
+            format!("{}/{}", get_magisk_tmp().as_str(), intl_path("overlay")),
         ];
-        for root in tmpfs_candidates {
+        for root in candidates {
             if let Some(staging) = Self::prepare(&root) {
-                cleanup_overlay_data_staging();
-                info!("overlay: using tmpfs staging directory {}", staging.root);
+                info!("overlay: using staging directory {}", staging.root);
                 return Some(staging);
             }
         }
-
-        // tmpfs staging failed overlayfs upperdir validation; fall back to the
-        // ext4-backed /data partition instead of giving up on overlayfs.
-        let data_fs = overlay_fs_type("/data");
-        match data_fs.as_deref() {
-            Some("ext4") | Some("f2fs") => {
-                cleanup_overlay_data_staging();
-                let base_c = Utf8CString::from(OVERLAY_DATA_STAGING_BASE.to_string());
-                if base_c.mkdirs(0o700).is_ok() {
-                    let root = format!("{OVERLAY_DATA_STAGING_BASE}/{name}");
-                    if let Some(staging) = Self::prepare(&root) {
-                        info!(
-                            "overlay: tmpfs staging unsupported, using {} staging directory {}",
-                            data_fs.as_deref().unwrap_or("data"),
-                            staging.root
-                        );
-                        return Some(staging);
-                    }
-                }
-            }
-            Some(fs) => {
-                warn!(
-                    "overlay: tmpfs upper unsupported and /data is {fs}, not ext4; falling back to Magic Mount"
-                );
-            }
-            None => {
-                warn!(
-                    "overlay: tmpfs upper unsupported and /data not found; falling back to Magic Mount"
-                );
-            }
-        }
+        warn!("overlay: no usable staging directory; falling back to Magic Mount");
         None
     }
 
@@ -713,23 +665,22 @@ impl OverlayStaging {
     }
 }
 
-fn overlay_node_has_deep_replace(node: &FsNode, is_root: bool) -> bool {
+fn overlay_node_has_replace(node: &FsNode) -> bool {
     let FsNode::Directory { children, .. } = node else {
         return false;
     };
     for (name, child) in children {
-        if name == ".replace" {
-            if !is_root {
-                return true;
-            }
-        } else if overlay_node_has_deep_replace(child, false) {
+        if name == ".replace" || overlay_node_has_replace(child) {
             return true;
         }
     }
     false
 }
 
-fn overlay_node_needs_upper(node: &FsNode, module_mnt_prefix: &str) -> bool {
+// Directories that contain injected Magisk runtime files, whiteouts, or
+// non-module sources cannot be expressed as a read-only lowerdir-only overlay
+// and must keep using Magic Mount.
+fn overlay_node_needs_magic_mount(node: &FsNode, module_mnt_prefix: &str) -> bool {
     let FsNode::Directory { children, .. } = node else {
         return false;
     };
@@ -739,7 +690,7 @@ fn overlay_node_needs_upper(node: &FsNode, module_mnt_prefix: &str) -> bool {
         }
         match child {
             FsNode::Directory { .. } => {
-                if overlay_node_needs_upper(child, module_mnt_prefix) {
+                if overlay_node_needs_magic_mount(child, module_mnt_prefix) {
                     return true;
                 }
             }
@@ -753,33 +704,6 @@ fn overlay_node_needs_upper(node: &FsNode, module_mnt_prefix: &str) -> bool {
         }
     }
     false
-}
-
-fn overlay_create_whiteout(path: &str) -> bool {
-    let mut p = path.to_string();
-    let p_c = Utf8CStr::from_string(&mut p);
-    mknod(
-        p_c,
-        SFlag::S_IFCHR,
-        Mode::from_bits_truncate(0o600),
-        0,
-    )
-    .is_ok()
-}
-
-fn overlay_ensure_dir(upper: &str, real: &str) -> bool {
-    let upper_c = Utf8CString::from(upper.to_string());
-    if upper_c.mkdirs(0o700).is_err() {
-        return false;
-    }
-    if std::fs::symlink_metadata(real).is_ok() {
-        let mut r = real.to_string();
-        let mut u = upper.to_string();
-        let r_c = Utf8CStr::from_string(&mut r);
-        let u_c = Utf8CStr::from_string(&mut u);
-        clone_attr(r_c, u_c).log_ok();
-    }
-    true
 }
 
 fn overlay_mount_flags(real: &str) -> MsFlags {
@@ -804,7 +728,6 @@ struct OverlayMounter<'a> {
     staging: OverlayStaging,
     existing_targets: &'a [String],
     module_mnt_prefix: String,
-    next_id: usize,
     mounted: Vec<String>,
 }
 
@@ -828,7 +751,9 @@ impl OverlayMounter<'_> {
         {
             return false;
         }
-        if overlay_node_has_deep_replace(node, true) {
+        if overlay_node_has_replace(node)
+            || overlay_node_needs_magic_mount(node, &self.module_mnt_prefix)
+        {
             return false;
         }
         // Exclude module partition symlinks/duplicate subtrees at the system root;
@@ -846,81 +771,8 @@ impl OverlayMounter<'_> {
         true
     }
 
-    fn materialize(
-        &self,
-        node: &FsNode,
-        real: &str,
-        upper: &str,
-    ) -> bool {
-        let FsNode::Directory { children, .. } = node else {
-            return true;
-        };
-        for (name, child) in children {
-            if name == ".replace" {
-                continue;
-            }
-            let child_real = format!("{real}/{name}");
-            let child_upper = format!("{upper}/{name}");
-            match child {
-                FsNode::Directory { .. } => {
-                    if overlay_node_needs_upper(child, &self.module_mnt_prefix) {
-                        if !overlay_ensure_dir(&child_upper, &child_real) {
-                            return false;
-                        }
-                        if !self.materialize(child, &child_real, &child_upper) {
-                            return false;
-                        }
-                    }
-                }
-                FsNode::File { src } => {
-                    if src.as_str().starts_with(&self.module_mnt_prefix) {
-                        continue;
-                    }
-                    if !overlay_ensure_dir(upper, real) {
-                        return false;
-                    }
-                    let mut u = child_upper.clone();
-                    let dest = Utf8CStr::from_string(&mut u);
-                    if src.copy_to(dest).is_err() {
-                        return false;
-                    }
-                    if std::fs::symlink_metadata(&child_real).is_ok() {
-                        let mut r = child_real.clone();
-                        let r_c = Utf8CStr::from_string(&mut r);
-                        clone_attr(r_c, dest).log_ok();
-                    }
-                }
-                FsNode::MagiskLink => {
-                    if !overlay_ensure_dir(upper, real) {
-                        return false;
-                    }
-                    let target = if name == "supolicy" {
-                        Utf8CString::from("./magiskpolicy")
-                    } else {
-                        Utf8CString::from("./magisk")
-                    };
-                    let mut u = child_upper.clone();
-                    let u_c = Utf8CStr::from_string(&mut u);
-                    if u_c.create_symlink_to(&target).is_err() {
-                        return false;
-                    }
-                }
-                FsNode::Whiteout => {
-                    if !overlay_ensure_dir(upper, real) {
-                        return false;
-                    }
-                    if !overlay_create_whiteout(&child_upper) {
-                        return false;
-                    }
-                }
-                FsNode::Symlink { .. } => {}
-            }
-        }
-        true
-    }
-
     fn mount_overlay(&mut self, real: &str, node: &FsNode) -> bool {
-        let FsNode::Directory { children, layers } = node else {
+        let FsNode::Directory { layers, .. } = node else {
             return false;
         };
         let mut lower_dirs = Vec::new();
@@ -935,63 +787,25 @@ impl OverlayMounter<'_> {
             }
         }
         if lower_dirs.is_empty() {
+            warn!("overlay: no accessible lower layers for {real}");
             return false;
         }
-        let root_replace = children.contains_key(".replace");
-        if !root_replace {
-            lower_dirs.push(real.to_string());
-        }
-
-        let id = self.next_id;
-        self.next_id += 1;
-        let upper = format!("{}/u{id}", self.staging.root);
-        let work = format!("{}/w{id}", self.staging.root);
-        let upper_c = Utf8CString::from(upper.clone());
-        if upper_c.mkdirs(0o700).is_err() {
-            return false;
-        }
-        let work_c = Utf8CString::from(work.clone());
-        if work_c.mkdirs(0o700).is_err() {
-            upper_c.remove_all().ok();
-            return false;
-        }
+        // Real directory is the lowest-priority layer so untouched stock files
+        // remain visible in the merged view.
+        lower_dirs.push(real.to_string());
+        let mut data = format!("lowerdir={}", lower_dirs.join(":"));
+        let data_c = Utf8CStr::from_string(&mut data);
         let mut real_s = real.to_string();
         let real_c = Utf8CStr::from_string(&mut real_s);
-        clone_attr(real_c, &upper_c).log_ok();
-
-        let mut ok = true;
-        if root_replace {
-            ok = overlay_create_whiteout(&format!("{upper}/.replace"));
-        }
-        if ok {
-            ok = self.materialize(node, real, &upper);
-        }
-        if !ok {
-            upper_c.remove_all().ok();
-            work_c.remove_all().ok();
-            return false;
-        }
-
-        let data = format!(
-            "lowerdir={},upperdir={},workdir={}",
-            lower_dirs.join(":"),
-            upper,
-            work
-        );
-        let mut data_s = data;
-        let data_c = Utf8CStr::from_string(&mut data_s);
         let flags = overlay_mount_flags(real);
-        if nix::mount::mount(
+        if let Err(e) = nix::mount::mount(
             Some(cstr!("overlay")),
             real_c,
             Some(cstr!("overlay")),
             flags,
             Some(data_c),
-        )
-        .is_err()
-        {
-            upper_c.remove_all().ok();
-            work_c.remove_all().ok();
+        ) {
+            warn!("overlay: mount failed on {real} ({e:?})");
             return false;
         }
         info!("overlay: mounted module content on {real}");
@@ -1017,6 +831,7 @@ impl OverlayMounter<'_> {
 }
 
 fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
+    cleanup_legacy_overlay_staging();
     let Some(staging) = OverlayStaging::create() else {
         return;
     };
@@ -1033,7 +848,6 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
         staging,
         existing_targets: &existing_targets,
         module_mnt_prefix,
-        next_id: 0,
         mounted: Vec::new(),
     };
     for (dir, root) in roots.iter_mut() {
@@ -1041,15 +855,17 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
         mounter.walk(&real, root);
     }
     if mounter.mounted.is_empty() {
-        // Nothing overlaid; clean up the unused staging directory.
-        let stage_root = mounter.staging.root.clone();
-        Utf8CString::from(stage_root).remove_all().ok();
+        warn!("overlay: no directory views overlaid; Magic Mount handles everything");
     } else {
         info!(
             "overlay: {} directory view(s) overlaid, Magic Mount handles the rest",
             mounter.mounted.len()
         );
     }
+    // Staging only contained the neutral symlink used as lowerdir path; the
+    // kernel already resolved the actual lower layers when mounting.
+    let stage_root = mounter.staging.root.clone();
+    Utf8CString::from(stage_root).remove_all().ok();
 }
 
 fn get_path_env() -> String {
