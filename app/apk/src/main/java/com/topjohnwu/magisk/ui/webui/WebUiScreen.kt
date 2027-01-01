@@ -188,9 +188,11 @@ private fun WebUiView(
     val colorScheme = MaterialTheme.colorScheme
     val surfaceColor = colorScheme.surface
     val surfaceArgb = surfaceColor.toArgb()
+    val isDark = remember(colorScheme) { colorScheme.surface.luminance() < 0.5f }
     val colorsCss = remember(colorScheme) { buildColorsCss(colorScheme) }
     val themeOverrideCss = remember(colorScheme) { buildThemeOverrideCss(colorScheme) }
     val currentThemeCss by rememberUpdatedState(themeOverrideCss)
+    val currentIsDark by rememberUpdatedState(isDark)
     val moduleInfoJson = remember(source) { source.moduleInfoJson }
 
     var fullScreen by remember { mutableStateOf(false) }
@@ -297,6 +299,7 @@ private fun WebUiView(
                     state = state,
                     colorsCss = colorsCss,
                     themeCss = currentThemeCss,
+                    dark = currentIsDark,
                 )
             }
 
@@ -326,7 +329,7 @@ private fun WebUiView(
                 // Keep the theme in sync for pages that were already loaded
                 // before the Compose color scheme changed, and fade the page in
                 // instead of popping from a blank WebView.
-                view?.evaluateJavascript(themeInjectScript(currentThemeCss), null)
+                view?.evaluateJavascript(themeInjectScript(currentThemeCss, currentIsDark), null)
                 view?.animate()?.alpha(1f)?.setDuration(240L)?.start()
             }
 
@@ -391,7 +394,7 @@ private fun WebUiView(
     )
 
     LaunchedEffect(themeOverrideCss) {
-        webView.evaluateJavascript(themeInjectScript(themeOverrideCss), null)
+        webView.evaluateJavascript(themeInjectScript(themeOverrideCss, isDark), null)
     }
 
     LaunchedEffect(fullScreen) {
@@ -550,6 +553,7 @@ private fun serveWebroot(
     state: WebUiState,
     colorsCss: String,
     themeCss: String,
+    dark: Boolean,
 ): WebResourceResponse {
     val decoded = Uri.decode(path).ifEmpty { "/" }
     val rel = decoded.removePrefix("/").ifEmpty { "index.html" }
@@ -579,8 +583,11 @@ private fun serveWebroot(
         if (source.assetRoot != null) {
             var data = context.assets.open("${source.assetRoot}/$rel").use { it.readBytes() }
             if (mime == "text/html") {
-                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss)
+                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss, dark)
                 data = html.toByteArray(Charsets.UTF_8)
+            } else if (mime == "text/css") {
+                val css = rewriteColorSchemeMediaCss(String(data, Charsets.UTF_8), dark)
+                data = css.toByteArray(Charsets.UTF_8)
             }
             headers["Content-Length"] = data.size.toString()
             return WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(data))
@@ -597,8 +604,11 @@ private fun serveWebroot(
             // service pipe stream staying alive while it parses the response.
             var data = file.newInputStream().use { it.readBytes() }
             if (mime == "text/html") {
-                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss)
+                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss, dark)
                 data = html.toByteArray(Charsets.UTF_8)
+            } else if (mime == "text/css") {
+                val css = rewriteColorSchemeMediaCss(String(data, Charsets.UTF_8), dark)
+                data = css.toByteArray(Charsets.UTF_8)
             }
             headers["Content-Length"] = data.size.toString()
             WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(data))
@@ -679,8 +689,10 @@ private fun mimeTypeFor(path: String): String {
 
 private const val THEME_STYLE_ID = "magisk-webui-theme"
 
-private fun themeInjectScript(css: String): String = buildString {
+private fun themeInjectScript(css: String, dark: Boolean): String = buildString {
     append("(function(){")
+    append("try{if(typeof window.__magiskSetTheme==='function')window.__magiskSetTheme(")
+        .append(if (dark) "true" else "false").append(");}catch(e){};")
     append("var id='").append(THEME_STYLE_ID).append("';")
     append("var e=document.getElementById(id);")
     append("if(!e){e=document.createElement('style');e.id=id;(document.head||document.documentElement).appendChild(e);}")
@@ -688,13 +700,51 @@ private fun themeInjectScript(css: String): String = buildString {
     append("})();")
 }
 
-private fun injectThemeIntoHtml(html: String, css: String): String {
+// Force prefers-color-scheme media queries to follow the Magisk app theme
+// instead of the system night mode, so module UIs using Material tokens or
+// matchMedia never render light content inside a dark app (or vice versa).
+private fun themeSchemeScript(dark: Boolean): String = buildString {
+    append("(function(){")
+    append("var dark=").append(if (dark) "true" else "false").append(";")
+    append("var orig=window.matchMedia?window.matchMedia.bind(window):null;")
+    append("var list=[];")
+    append("if(orig){window.matchMedia=function(q){")
+    append("var m=orig(q);var mode=0;")
+    append("if(/prefers-color-scheme\\s*:\\s*dark/i.test(q))mode=1;")
+    append("else if(/prefers-color-scheme\\s*:\\s*light/i.test(q))mode=2;")
+    append("if(mode){try{Object.defineProperty(m,'matches',{configurable:true,get:function(){")
+    append("return mode===1?dark:!dark;}});}catch(e){}list.push({m:m,mode:mode});}")
+    append("return m;};}")
+    append("window.__magiskSetTheme=function(v){dark=!!v;")
+    append("for(var i=0;i<list.length;i++){try{list[i].m.dispatchEvent(new Event('change'));}catch(e){}}};")
+    append("})();")
+}
+
+// WebView's prefers-color-scheme follows the system night mode, which can
+// disagree with the in-app theme setting. Rewrite those media features in
+// served CSS so module pages always match the Magisk app.
+private fun rewriteColorSchemeMediaCss(css: String, dark: Boolean): String {
+    if (!css.contains("prefers-color-scheme", ignoreCase = true)) return css
+    val darkRe = Regex("""\(\s*prefers-color-scheme\s*:\s*dark\s*\)""", RegexOption.IGNORE_CASE)
+    val lightRe = Regex("""\(\s*prefers-color-scheme\s*:\s*light\s*\)""", RegexOption.IGNORE_CASE)
+    var out = darkRe.replace(css) { if (dark) "(min-width: 0px)" else "(max-width: 0px)" }
+    out = lightRe.replace(out) { if (dark) "(max-width: 0px)" else "(min-width: 0px)" }
+    return out
+}
+
+private fun injectThemeIntoHtml(html: String, css: String, dark: Boolean): String {
     if (css.isEmpty()) return html
-    val style = "<style id=\"$THEME_STYLE_ID\">\n$css\n</style>"
+    val headContent = buildString {
+        append("<meta name=\"color-scheme\" content=\"")
+            .append(if (dark) "dark" else "light").append("\">\n")
+        append("<script id=\"magisk-webui-scheme\">")
+            .append(themeSchemeScript(dark)).append("</script>\n")
+        append("<style id=\"$THEME_STYLE_ID\">\n").append(css).append("\n</style>")
+    }
     val head = Regex("(?i)<head(\\s[^>]*)?>").find(html)
-    val anchor = head ?: Regex("(?i)<html(\\s[^>]*)?>").find(html) ?: return style + html
+    val anchor = head ?: Regex("(?i)<html(\\s[^>]*)?>").find(html) ?: return headContent + html
     val insertAt = anchor.range.last + 1
-    return html.substring(0, insertAt) + "\n" + style + html.substring(insertAt)
+    return html.substring(0, insertAt) + "\n" + headContent + html.substring(insertAt)
 }
 
 private fun buildThemeOverrideCss(scheme: ColorScheme): String {
@@ -711,6 +761,24 @@ private fun buildThemeOverrideCss(scheme: ColorScheme): String {
     for ((name, color) in themeColors(scheme)) {
         colors[name] = color.hex()
     }
+    // Material 3 / Material Web tokens used by many module WebUIs. Forcing
+    // these prevents pages from falling back to a hardcoded light palette
+    // when WebView's prefers-color-scheme disagrees with the app theme.
+    for ((name, color) in materialColorTokens(scheme)) {
+        colors["md-sys-color-$name"] = color.hex()
+    }
+    colors["mdc-theme-primary"] = scheme.primary.hex()
+    colors["mdc-theme-on-primary"] = scheme.onPrimary.hex()
+    colors["mdc-theme-secondary"] = scheme.secondary.hex()
+    colors["mdc-theme-on-secondary"] = scheme.onSecondary.hex()
+    colors["mdc-theme-surface"] = scheme.surface.hex()
+    colors["mdc-theme-on-surface"] = scheme.onSurface.hex()
+    colors["mdc-theme-background"] = scheme.background.hex()
+    colors["mdc-theme-error"] = scheme.error.hex()
+    colors["mdc-theme-on-error"] = scheme.onError.hex()
+    colors["mdc-theme-text-primary-on-background"] = scheme.onSurface.hex()
+    colors["mdc-theme-text-secondary-on-background"] = scheme.onSurfaceVariant.hex()
+    colors["mdc-theme-text-hint-on-background"] = scheme.outline.hex()
     // Common aliases used by module WebUIs that do not import
     // /internal/colors.css (e.g. the PUI theme page).
     val aliases = linkedMapOf(
@@ -807,6 +875,45 @@ private fun themeColors(scheme: ColorScheme): Map<String, ComposeColor> = linked
     "filledCardDisabledContainerColor" to scheme.surfaceVariant,
 )
 
+private fun materialColorTokens(scheme: ColorScheme): Map<String, ComposeColor> = linkedMapOf(
+    "primary" to scheme.primary,
+    "on-primary" to scheme.onPrimary,
+    "primary-container" to scheme.primaryContainer,
+    "on-primary-container" to scheme.onPrimaryContainer,
+    "secondary" to scheme.secondary,
+    "on-secondary" to scheme.onSecondary,
+    "secondary-container" to scheme.secondaryContainer,
+    "on-secondary-container" to scheme.onSecondaryContainer,
+    "tertiary" to scheme.tertiary,
+    "on-tertiary" to scheme.onTertiary,
+    "tertiary-container" to scheme.tertiaryContainer,
+    "on-tertiary-container" to scheme.onTertiaryContainer,
+    "error" to scheme.error,
+    "on-error" to scheme.onError,
+    "error-container" to scheme.errorContainer,
+    "on-error-container" to scheme.onErrorContainer,
+    "background" to scheme.background,
+    "on-background" to scheme.onBackground,
+    "surface" to scheme.surface,
+    "on-surface" to scheme.onSurface,
+    "surface-variant" to scheme.surfaceVariant,
+    "on-surface-variant" to scheme.onSurfaceVariant,
+    "surface-dim" to scheme.surfaceDim,
+    "surface-bright" to scheme.surfaceBright,
+    "surface-container-lowest" to scheme.surfaceContainerLowest,
+    "surface-container-low" to scheme.surfaceContainerLow,
+    "surface-container" to scheme.surfaceContainer,
+    "surface-container-high" to scheme.surfaceContainerHigh,
+    "surface-container-highest" to scheme.surfaceContainerHighest,
+    "inverse-surface" to scheme.inverseSurface,
+    "inverse-on-surface" to scheme.inverseOnSurface,
+    "inverse-primary" to scheme.inversePrimary,
+    "outline" to scheme.outline,
+    "outline-variant" to scheme.outlineVariant,
+    "scrim" to scheme.scrim,
+    "surface-tint" to scheme.surfaceTint,
+)
+
 private fun buildColorsCss(scheme: ColorScheme): String {
     fun ComposeColor.hex(): String =
         String.format("#%06X", 0xFFFFFF and toArgb())
@@ -815,6 +922,10 @@ private fun buildColorsCss(scheme: ColorScheme): String {
         append(":root {\n")
         for ((name, color) in themeColors(scheme)) {
             append("  --").append(name).append(": ").append(color.hex()).append(";\n")
+        }
+        for ((name, color) in materialColorTokens(scheme)) {
+            append("  --md-sys-color-").append(name).append(": ")
+                .append(color.hex()).append(";\n")
         }
         append("}\n")
     }

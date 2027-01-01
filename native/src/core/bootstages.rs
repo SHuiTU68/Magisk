@@ -172,6 +172,7 @@ impl MagiskD {
         initialize_denylist();
         self.handle_modules();
         clean_mounts();
+        crate::module::sanitize_exposed_mounts();
 
         false
     }
@@ -184,6 +185,7 @@ impl MagiskD {
         if let Some(module_list) = self.module_list.get() {
             exec_module_scripts(cstr!("service"), module_list);
         }
+        crate::module::sanitize_exposed_mounts();
         // KPM loading, rehook and package exclude list are applied by the
         // ported KPatch-Next service hook. It waits for boot completion, so
         // launch it detached instead of blocking late_start.

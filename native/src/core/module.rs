@@ -868,6 +868,283 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
     Utf8CString::from(stage_root).remove_all().ok();
 }
 
+
+// ---------------------------------------------------------------------------
+// Sanitizing mounts created by module scripts
+//
+// Some modules bind mount files directly from /data/adb/modules (for example
+// Zygisk-LSPosed's dex2oat wrappers) or create tmpfs binds under /data/adb.
+// Those mounts bypass the OverlayFS backend above yet still expose a
+// root-managed path token in /proc/self/mountinfo. Convert writable file
+// binds under /data into regular files and replace read-only file binds with
+// a lowerdir-only OverlayFS view of their parent directory.
+// ---------------------------------------------------------------------------
+
+fn is_exposed_module_mount(info: &MountInfo) -> bool {
+    if info.root == "/" {
+        return false;
+    }
+    if info.root.contains("/adb/modules")
+        || info.root.contains("/data/adb")
+        || info.source.contains("/adb/modules")
+        || info.source.contains("/data/adb")
+    {
+        return true;
+    }
+    info.target.starts_with("/data/adb/")
+}
+
+fn resolve_exposed_source(info: &MountInfo, mounts: &[MountInfo]) -> Option<String> {
+    let mut fallback: Option<(usize, String)> = None;
+    for m in mounts {
+        if m.id == info.id || m.target == info.target || m.device != info.device {
+            continue;
+        }
+        let rel = if m.root == "/" {
+            info.root.trim_start_matches('/')
+        } else {
+            let prefix = m.root.trim_end_matches('/');
+            if !(info.root == m.root || info.root.starts_with(&format!("{prefix}/"))) {
+                continue;
+            }
+            info.root
+                .strip_prefix(prefix)
+                .unwrap_or("")
+                .trim_start_matches('/')
+        };
+        let mut path = m.target.trim_end_matches('/').to_string();
+        if path.is_empty() {
+            path.push('/');
+        }
+        if !rel.is_empty() {
+            if !path.ends_with('/') {
+                path.push('/');
+            }
+            path.push_str(rel);
+        }
+        if m.root == "/" {
+            return Some(path);
+        }
+        if fallback
+            .as_ref()
+            .map(|(len, _)| m.root.len() > *len)
+            .unwrap_or(true)
+        {
+            fallback = Some((m.root.len(), path));
+        }
+    }
+    fallback.map(|(_, p)| p)
+}
+
+fn materialize_bind_file(target: &str, source: &str) -> bool {
+    let source_c = Utf8CString::from(source.to_string());
+    let target_c = Utf8CString::from(target.to_string());
+    match source_c.get_attr() {
+        Ok(attr) if attr.is_file() => {}
+        _ => {
+            warn!("mount: exposed source is not a readable file: {source}");
+            return false;
+        }
+    }
+    let Some(parent) = Path::new(target).parent().and_then(|p| p.to_str()) else {
+        return false;
+    };
+    let Some(name) = Path::new(target).file_name().and_then(|p| p.to_str()) else {
+        return false;
+    };
+    let tmp_c = Utf8CString::from(format!("{parent}/.magisk_unbind_{name}"));
+    if source_c.copy_to(&tmp_c).is_err() {
+        warn!("mount: failed to copy exposed file {source}");
+        tmp_c.remove().ok();
+        return false;
+    }
+    if let Err(e) = target_c.unmount() {
+        warn!("mount: failed to detach exposed mount {target}: {e:?}");
+        tmp_c.remove().ok();
+        return false;
+    }
+    if tmp_c.move_to(&target_c).is_err() {
+        warn!("mount: failed to materialize exposed mount {target}");
+        tmp_c.remove().ok();
+        let _ = source_c.bind_mount_to(&target_c, false);
+        return false;
+    }
+    info!("mount: materialized exposed mount into regular file {target}");
+    true
+}
+
+fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
+    if layer_dirs.is_empty() {
+        return false;
+    }
+    let mut lower_dirs = layer_dirs.to_vec();
+    lower_dirs.push(target.to_string());
+    let mut data = format!("lowerdir={}", lower_dirs.join(":"));
+    let data_c = Utf8CStr::from_string(&mut data);
+    let mut target_s = target.to_string();
+    let target_c = Utf8CStr::from_string(&mut target_s);
+    let flags = overlay_mount_flags(target);
+    match nix::mount::mount(
+        Some(cstr!("overlay")),
+        target_c,
+        Some(cstr!("overlay")),
+        flags,
+        Some(data_c),
+    ) {
+        Ok(()) => true,
+        Err(e) => {
+            warn!("mount: sanitize overlay failed on {target}: {e:?}");
+            false
+        }
+    }
+}
+
+pub fn sanitize_exposed_mounts() {
+    let mounts = parse_mount_info("self");
+    let exposed: Vec<&MountInfo> = mounts
+        .iter()
+        .filter(|m| is_exposed_module_mount(m))
+        .collect();
+    if exposed.is_empty() {
+        return;
+    }
+
+    let mut staging: Option<OverlayStaging> = None;
+    let mut overlay_parents: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    let mut overlay_dirs: Vec<(String, String)> = Vec::new();
+
+    for mount in exposed {
+        let Some(source) = resolve_exposed_source(mount, &mounts) else {
+            warn!(
+                "mount: unable to resolve source for exposed mount {} (root={})",
+                mount.target, mount.root
+            );
+            continue;
+        };
+        let target_c = Utf8CString::from(mount.target.clone());
+        let Ok(attr) = target_c.get_attr() else {
+            warn!("mount: unable to stat exposed mount {}", mount.target);
+            continue;
+        };
+        if attr.is_file() {
+            if mount.target.starts_with("/data/")
+                && !mount.target.starts_with(MODULEROOT)
+                && !mount.target.starts_with("/data/adb/kp-next")
+            {
+                materialize_bind_file(&mount.target, &source);
+            } else if let Some(parent) = Path::new(&mount.target).parent().and_then(|p| p.to_str())
+            {
+                overlay_parents
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push((mount.target.clone(), source));
+            }
+        } else if attr.is_dir() {
+            overlay_dirs.push((mount.target.clone(), source));
+        }
+    }
+
+    let ensure_staging = |slot: &mut Option<OverlayStaging>| -> Option<String> {
+        if slot.is_none() {
+            *slot = OverlayStaging::create();
+        }
+        slot.as_ref().map(|s| s.root.clone())
+    };
+
+    let mut layer_idx = 0usize;
+
+    for (parent, files) in overlay_parents {
+        let Some(root) = ensure_staging(&mut staging) else {
+            warn!("mount: no staging available for exposed mounts under {parent}");
+            continue;
+        };
+        layer_idx += 1;
+        let layer = format!("{root}/layer{layer_idx}");
+        if Utf8CString::from(layer.clone()).mkdirs(0o755).is_err() {
+            warn!("mount: unable to create sanitize layer for {parent}");
+            continue;
+        }
+        let mut copied = Vec::new();
+        let mut copied_ok = true;
+        for (target, source) in &files {
+            let Some(name) = Path::new(target).file_name().and_then(|p| p.to_str()) else {
+                copied_ok = false;
+                break;
+            };
+            let dest = Utf8CString::from(format!("{layer}/{name}"));
+            let source_c = Utf8CString::from(source.clone());
+            if source_c.copy_to(&dest).is_err() {
+                warn!("mount: failed to stage exposed file {source}");
+                copied_ok = false;
+                break;
+            }
+            copied.push((target.clone(), source.clone()));
+        }
+        if !copied_ok {
+            continue;
+        }
+        let mut unmounted = Vec::new();
+        let mut ok = true;
+        for (target, _) in &copied {
+            if let Err(e) = Utf8CString::from(target.clone()).unmount() {
+                warn!("mount: failed to detach exposed mount {target}: {e:?}");
+                ok = false;
+                break;
+            }
+            unmounted.push(target.clone());
+        }
+        if !ok {
+            for (target, source) in &copied {
+                if unmounted.contains(target) {
+                    let _ = Utf8CString::from(source.clone())
+                        .bind_mount_to(&Utf8CString::from(target.clone()), false);
+                }
+            }
+            continue;
+        }
+        if mount_sanitized_overlay(&parent, &[layer.clone()]) {
+            info!(
+                "mount: replaced {} exposed file bind mount(s) under {} with OverlayFS",
+                copied.len(),
+                parent
+            );
+        } else {
+            for (target, source) in &copied {
+                let _ = Utf8CString::from(source.clone())
+                    .bind_mount_to(&Utf8CString::from(target.clone()), false);
+            }
+        }
+    }
+
+    for (target, source) in overlay_dirs {
+        let Some(root) = ensure_staging(&mut staging) else {
+            warn!("mount: no staging available for exposed directory {target}");
+            continue;
+        };
+        layer_idx += 1;
+        let alias = Utf8CString::from(format!("{root}/dir{layer_idx}"));
+        let source_c = Utf8CString::from(source.clone());
+        if alias.create_symlink_to(&source_c).is_err() {
+            alias.remove().ok();
+            if alias.create_symlink_to(&source_c).is_err() {
+                warn!("mount: unable to link exposed directory source for {target}");
+                continue;
+            }
+        }
+        let target_c = Utf8CString::from(target.clone());
+        if let Err(e) = target_c.unmount() {
+            warn!("mount: failed to detach exposed directory mount {target}: {e:?}");
+            continue;
+        }
+        let alias_path = format!("{root}/dir{layer_idx}");
+        if mount_sanitized_overlay(&target, &[alias_path]) {
+            info!("mount: replaced exposed directory mount {target} with OverlayFS");
+        } else {
+            let _ = source_c.bind_mount_to(&target_c, false);
+        }
+    }
+}
+
 fn get_path_env() -> String {
     std::env::var_os("PATH")
         .and_then(|s| s.into_string().ok())
