@@ -69,12 +69,22 @@ class WebUiBridge(
                 sb.append("cd ").append(shellQuote(cwd)).append(';')
             }
             opts.optJSONObject("env")?.let { env ->
+                val inheritedPath = System.getenv("PATH")
+                    ?: "/system/bin:/system/xbin:/vendor/bin:/product/bin:/system_ext/bin"
                 val keys = env.keys()
                 while (keys.hasNext()) {
                     val key = keys.next()
                     if (Regex("[A-Za-z_][A-Za-z0-9_]*").matches(key)) {
+                        var value = env.optString(key)
+                        // Module WebUIs commonly pass PATH="${modDir}/bin:$PATH";
+                        // expand it before quoting so single quotes do not freeze
+                        // the literal "$PATH" token.
+                        if (key == "PATH") {
+                            value = value.replace("\${PATH}", inheritedPath)
+                                .replace("\$PATH", inheritedPath)
+                        }
                         sb.append("export ").append(key).append('=')
-                            .append(shellQuote(env.optString(key))).append(';')
+                            .append(shellQuote(value)).append(';')
                     }
                 }
             }

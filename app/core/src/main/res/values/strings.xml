@@ -256,5 +256,8 @@
     <string name="settings_kpatch_lkm_kernel">Kernel: %1$s</string>
     <string name="settings_kpatch_lkm_kpm">KPM modules: %1$d</string>
     <string name="settings_kpatch_lkm_failed">Failed to change KPatch-Next setting</string>
+    <string name="settings_kpatch_gui">KPatch-Next GUI</string>
+    <string name="settings_kpatch_gui_summary">Patch/unpatch boot images, manage KPM modules, rehook and excluded apps</string>
+    <string name="settings_kpatch_gui_failed">Unable to prepare the KPatch-Next runtime. Root access is required.</string>
     <string name="webui_load_failed">WebUI failed to load</string>
 </resources>

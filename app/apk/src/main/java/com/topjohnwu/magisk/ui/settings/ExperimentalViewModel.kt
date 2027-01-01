@@ -2,6 +2,8 @@ package com.topjohnwu.magisk.ui.settings
 
 import androidx.lifecycle.viewModelScope
 import com.topjohnwu.magisk.arch.BaseViewModel
+import com.topjohnwu.magisk.core.AppContext
+import com.topjohnwu.magisk.ui.webui.KpatchRuntime
 import com.topjohnwu.superuser.Shell
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,7 @@ class ExperimentalViewModel : BaseViewModel() {
 
     fun refresh() {
         viewModelScope.launch {
+            runCatching { KpatchRuntime.ensureExtracted(AppContext) }
             val uiState = queryStatus()
             _uiState.value = uiState
         }

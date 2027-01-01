@@ -25,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.topjohnwu.magisk.ui.component.SettingsArrow
 import com.topjohnwu.magisk.ui.component.SettingsSwitch
 import com.topjohnwu.magisk.ui.component.SmallTitle
 import com.topjohnwu.magisk.core.R as CoreR
@@ -34,6 +35,7 @@ import com.topjohnwu.magisk.core.R as CoreR
 fun ExperimentalScreen(
     viewModel: ExperimentalViewModel,
     onBack: () -> Unit,
+    onOpenKpatch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -133,6 +135,21 @@ fun ExperimentalScreen(
                     summary = kpatchSummary,
                     checked = uiState.kpatchEnabled,
                     onCheckedChange = viewModel::toggleKpatch,
+                )
+            }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+            ) {
+                SettingsArrow(
+                    title = stringResource(CoreR.string.settings_kpatch_gui),
+                    summary = stringResource(CoreR.string.settings_kpatch_gui_summary),
+                    onClick = onOpenKpatch,
                 )
             }
         }

@@ -256,5 +256,8 @@
     <string name="settings_kpatch_lkm_kernel">内核：%1$s</string>
     <string name="settings_kpatch_lkm_kpm">KPM 模块数：%1$d</string>
     <string name="settings_kpatch_lkm_failed">修改 KPatch-Next 设置失败</string>
+    <string name="settings_kpatch_gui">KPatch-Next 图形界面</string>
+    <string name="settings_kpatch_gui_summary">修补/取消修补 boot 镜像、管理 KPM 模块、重钩与排除应用</string>
+    <string name="settings_kpatch_gui_failed">无法准备 KPatch-Next 运行环境，需要 root 权限</string>
     <string name="webui_load_failed">WebUI 加载失败</string>
 </resources>

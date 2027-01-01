@@ -3,7 +3,10 @@ package com.topjohnwu.magisk.ui.webui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
 import android.net.Uri
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
@@ -15,6 +18,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -59,6 +65,7 @@ import com.topjohnwu.magisk.core.utils.RootUtils
 import com.topjohnwu.magisk.ui.navigation.Route
 import timber.log.Timber
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import com.topjohnwu.magisk.core.R as CoreR
 
@@ -104,10 +111,73 @@ private class WebUiState {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+private data class WebUiSource(
+    val cacheKey: String,
+    val moduleInfoJson: String,
+    val moduleDir: String? = null,
+    val assetRoot: String? = null,
+)
+
 @Composable
 fun WebUiScreen(
     key: Route.WebUi,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val source = remember(key) {
+        WebUiSource(
+            cacheKey = key.dir,
+            moduleInfoJson = buildModuleInfoJson(key),
+            moduleDir = key.dir,
+        )
+    }
+    WebUiView(source = source, onBack = onBack, modifier = modifier)
+}
+
+@Composable
+fun KpatchWebUiScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var state by remember { mutableStateOf(0) } // 0 = preparing, 1 = ready, 2 = failed
+    LaunchedEffect(Unit) {
+        state = if (KpatchRuntime.ensureExtracted(context)) 1 else 2
+    }
+    when (state) {
+        1 -> {
+            val source = remember {
+                WebUiSource(
+                    cacheKey = "kpatch",
+                    moduleInfoJson = buildKpatchInfoJson(),
+                    assetRoot = "kpatch/webroot",
+                )
+            }
+            WebUiView(source = source, onBack = onBack, modifier = modifier)
+        }
+        2 -> Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = stringResource(CoreR.string.settings_kpatch_gui_failed),
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        else -> Box(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center,
+        ) {
+            CircularProgressIndicator()
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WebUiView(
+    source: WebUiSource,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -121,11 +191,19 @@ fun WebUiScreen(
     val colorsCss = remember(colorScheme) { buildColorsCss(colorScheme) }
     val themeOverrideCss = remember(colorScheme) { buildThemeOverrideCss(colorScheme) }
     val currentThemeCss by rememberUpdatedState(themeOverrideCss)
-    val moduleInfoJson = remember(key) { buildModuleInfoJson(key) }
+    val moduleInfoJson = remember(source) { source.moduleInfoJson }
 
     var fullScreen by remember { mutableStateOf(false) }
     var loadError by remember { mutableStateOf<String?>(null) }
-    val state = remember(key) { WebUiState() }
+    val state = remember(source) { WebUiState() }
+    var fileChooserCallback by remember { mutableStateOf<android.webkit.ValueCallback<Array<Uri>>?>(null) }
+    val fileChooserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val callback = fileChooserCallback
+        fileChooserCallback = null
+        callback?.onReceiveValue(if (uri != null) arrayOf(uri) else null)
+    }
 
     val container = remember {
         FrameLayout(context).apply {
@@ -142,7 +220,7 @@ fun WebUiScreen(
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
-            settings.allowContentAccess = false
+            settings.allowContentAccess = true
             settings.javaScriptCanOpenWindowsAutomatically = true
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
@@ -163,7 +241,7 @@ fun WebUiScreen(
         )
     }
 
-    DisposableEffect(webView, key.dir) {
+    DisposableEffect(webView, source.cacheKey) {
         state.onInsetsEnabled = {
             container.post {
                 if (state.insetsEnabled) container.setPadding(0, 0, 0, 0)
@@ -202,13 +280,19 @@ fun WebUiScreen(
                 request: WebResourceRequest?,
             ): WebResourceResponse? {
                 val url = request?.url ?: return null
+                if (url.scheme.equals("ksu", ignoreCase = true) &&
+                    url.host.equals("icon", ignoreCase = true)
+                ) {
+                    return servePackageIcon(context, url.path?.removePrefix("/") ?: "")
+                }
                 if (!url.scheme.equals("https", ignoreCase = true) ||
                     !url.host.equals(WEBUI_HOST, ignoreCase = true)
                 ) {
                     return null
                 }
                 return serveWebroot(
-                    moduleDir = key.dir,
+                    source = source,
+                    context = context,
                     path = url.path ?: "/",
                     state = state,
                     colorsCss = colorsCss,
@@ -262,6 +346,24 @@ fun WebUiScreen(
             override fun onConsoleMessage(msg: ConsoleMessage?): Boolean {
                 Timber.tag("WebUI").d("%s", msg?.message() ?: "")
                 return true
+            }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                filePathCallback: android.webkit.ValueCallback<Array<Uri>>?,
+                fileChooserParams: WebChromeClient.FileChooserParams?,
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = filePathCallback
+                return try {
+                    fileChooserLauncher.launch(arrayOf("*/*"))
+                    true
+                } catch (e: Exception) {
+                    Timber.tag("WebUI").w(e)
+                    fileChooserCallback = null
+                    filePathCallback?.onReceiveValue(null)
+                    false
+                }
             }
         }
         webView.loadUrl(WEBUI_START_URL)
@@ -385,13 +487,65 @@ private fun buildModuleInfoJson(key: Route.WebUi): String {
     }.toString()
 }
 
+private fun buildKpatchInfoJson(): String = org.json.JSONObject().apply {
+    put("moduleDir", KpatchRuntime.RUNTIME_DIR)
+    put("modulePath", KpatchRuntime.RUNTIME_DIR)
+    put("webroot", "${KpatchRuntime.RUNTIME_DIR}/webroot")
+    put("id", "KPatch-Next")
+    put("moduleId", "KPatch-Next")
+    put("name", "KPatch-Next")
+    put("version", "0.0.10")
+    put("versionCode", 10)
+    put("author", "KOWX712")
+    put("description", "KPatch-Next integrated GUI")
+    put("hasWebUi", true)
+    put("manager", "magisk")
+    put("managerName", "Magisk")
+    put("managerVersion", com.topjohnwu.magisk.core.Info.env.versionString)
+    put("managerVersionCode", com.topjohnwu.magisk.core.Info.env.versionCode)
+}.toString()
+
 private fun corsHeaders(): MutableMap<String, String> = mutableMapOf(
     "Access-Control-Allow-Origin" to "*",
     "Cache-Control" to "no-store",
 )
 
+private fun servePackageIcon(context: Context, packageName: String): WebResourceResponse {
+    if (packageName.isEmpty()) return notFound()
+    return try {
+        val drawable = context.packageManager.getApplicationIcon(packageName)
+        val bitmap = when (drawable) {
+            is BitmapDrawable -> drawable.bitmap
+            else -> {
+                val width = drawable.intrinsicWidth.coerceAtLeast(1)
+                val height = drawable.intrinsicHeight.coerceAtLeast(1)
+                val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                drawable.setBounds(0, 0, width, height)
+                drawable.draw(canvas)
+                bmp
+            }
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val data = out.toByteArray()
+        val headers = corsHeaders().apply { put("Content-Length", data.size.toString()) }
+        WebResourceResponse(
+            "image/png",
+            null,
+            200,
+            "OK",
+            headers,
+            ByteArrayInputStream(data),
+        )
+    } catch (e: Exception) {
+        notFound()
+    }
+}
+
 private fun serveWebroot(
-    moduleDir: String,
+    source: WebUiSource,
+    context: Context,
     path: String,
     state: WebUiState,
     colorsCss: String,
@@ -419,15 +573,24 @@ private fun serveWebroot(
     }
 
     return try {
-        val base = "${Const.MODULE_PATH}/$moduleDir/webroot"
+        val mime = mimeTypeFor(rel)
+        val headers = corsHeaders()
+        val encoding = if (isTextMime(mime)) "utf-8" else null
+        if (source.assetRoot != null) {
+            var data = context.assets.open("${source.assetRoot}/$rel").use { it.readBytes() }
+            if (mime == "text/html") {
+                val html = injectThemeIntoHtml(String(data, Charsets.UTF_8), themeCss)
+                data = html.toByteArray(Charsets.UTF_8)
+            }
+            headers["Content-Length"] = data.size.toString()
+            return WebResourceResponse(mime, encoding, 200, "OK", headers, ByteArrayInputStream(data))
+        }
+        val base = "${Const.MODULE_PATH}/${source.moduleDir}/webroot"
         var file = RootUtils.fs.getFile("$base/$rel")
         if (file.isDirectory) {
             file = RootUtils.fs.getFile("$base/$rel/index.html")
         }
         if (!file.isFile) return notFound()
-        val mime = mimeTypeFor(rel)
-        val headers = corsHeaders()
-        val encoding = if (isTextMime(mime)) "utf-8" else null
         val len = file.length()
         if (len in 1..(32L * 1024 * 1024)) {
             // Buffer small assets so the WebView never depends on the root

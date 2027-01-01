@@ -11,7 +11,7 @@ use crate::mount::{clean_mounts, setup_preinit_dir};
 use crate::resetprop::get_prop;
 use crate::selinux::restorecon;
 use base::const_format::concatcp;
-use base::{BufReadExt, FsPathBuilder, ResultExt, Utf8CStrBuf, cstr, error, info};
+use base::{BufReadExt, FsPathBuilder, ResultExt, Utf8CStrBuf, cstr, error, info, warn};
 use bitflags::bitflags;
 use nix::fcntl::OFlag;
 use std::io::BufReader;
@@ -162,6 +162,7 @@ impl MagiskD {
             0 => crate::kmod::apply_avc_spoof(false),
             _ => {}
         }
+        run_kpatch_hook("post-fs-data.sh", true);
 
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(
@@ -183,6 +184,10 @@ impl MagiskD {
         if let Some(module_list) = self.module_list.get() {
             exec_module_scripts(cstr!("service"), module_list);
         }
+        // KPM loading, rehook and package exclude list are applied by the
+        // ported KPatch-Next service hook. It waits for boot completion, so
+        // launch it detached instead of blocking late_start.
+        run_kpatch_hook("service.sh", false);
     }
 
     fn boot_complete(&self) {
@@ -237,6 +242,49 @@ impl MagiskD {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+const KPATCH_RUNTIME_DIR: &str = "/data/adb/kp-next/runtime";
+const KPATCH_MODULE_DIR: &str = "/data/adb/modules/KPatch-Next";
+
+// If the standalone KPatch-Next Magisk module is installed and enabled, let
+// its own scripts drive boot behaviour to avoid loading KPMs twice. Otherwise
+// run the hooks from the runtime extracted by the Magisk app.
+fn run_kpatch_hook(script: &str, wait: bool) {
+    let module_dir = std::path::Path::new(KPATCH_MODULE_DIR);
+    if module_dir.is_dir() && !module_dir.join("disable").exists() {
+        return;
+    }
+    let path = format!("{KPATCH_RUNTIME_DIR}/{script}");
+    if !std::path::Path::new(&path).is_file() {
+        return;
+    }
+    info!("* Running KPatch hook: {script}");
+    if wait {
+        if let Err(e) = Command::new("/system/bin/sh")
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            warn!("* Failed to run KPatch hook {script}: {e}");
+        }
+    } else {
+        // Double-fork through a short-lived shell so the long-running hook is
+        // reparented to init and never leaves a zombie in magiskd.
+        let cmd = format!("(/system/bin/sh '{path}' </dev/null >/dev/null 2>&1 &)");
+        if let Err(e) = Command::new("/system/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            warn!("* Failed to spawn KPatch hook {script}: {e}");
         }
     }
 }

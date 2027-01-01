@@ -18,3 +18,5 @@
 *.png binary
 *.jpg binary
 *.ttf binary
+app/apk/src/main/assets/kpatch/runtime/bin/* binary
+app/apk/src/main/assets/kpatch/runtime/bin/kpimg binary

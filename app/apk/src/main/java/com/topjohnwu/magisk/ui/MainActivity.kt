@@ -58,6 +58,7 @@ import com.topjohnwu.magisk.ui.navigation.Route
 import com.topjohnwu.magisk.ui.navigation.rememberNavigator
 import com.topjohnwu.magisk.ui.settings.ExperimentalScreen
 import com.topjohnwu.magisk.ui.settings.ExperimentalViewModel
+import com.topjohnwu.magisk.ui.webui.KpatchWebUiScreen
 import com.topjohnwu.magisk.ui.webui.WebUiScreen
 import com.topjohnwu.magisk.ui.superuser.SuperuserDetailScreen
 import com.topjohnwu.magisk.ui.superuser.SuperuserGrantScreen
@@ -227,7 +228,14 @@ class MainActivity : ComponentActivity(), SplashScreenHost {
                                 }
                                 entry<Route.Experimental> { _ ->
                                     val vm: ExperimentalViewModel = viewModel(factory = VMFactory)
-                                    ExperimentalScreen(vm, onBack = { navigator.pop() })
+                                    ExperimentalScreen(
+                                        vm,
+                                        onBack = { navigator.pop() },
+                                        onOpenKpatch = { navigator.push(Route.KPatch) },
+                                    )
+                                }
+                                entry<Route.KPatch> { _ ->
+                                    KpatchWebUiScreen(onBack = { navigator.pop() })
                                 }
                             }
                         )
