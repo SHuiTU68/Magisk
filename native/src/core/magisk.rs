@@ -26,7 +26,7 @@ Options:
    --list                    list all available applets
    --remove-modules [-n]     remove all modules, reboot if -n is not provided
    --install-module ZIP      install a module zip file
-   --load-ko FILE [PARAMS]   load a kernel module (.ko) into the kernel
+   load FILE.ko [PARAMS]     load a kernel module (.ko) into the kernel
    --avc-spoof on|off|status toggle built-in AVC log spoofing
    --kp-lkm ARGS             manage the KernelPatch (KPatch-Next) LKM backend
                              (status|load [FILE]|on|off)
@@ -81,6 +81,7 @@ enum MagiskAction {
     Path(PathCmd),
     DenyList(DenyList),
     LoadKo(LoadKo),
+    LoadCmd(LoadCmd),
     AvcSpoof(AvcSpoof),
     KpatchLkm(KpatchLkm),
     PreInitDevice(PreInitDevice),
@@ -187,6 +188,13 @@ struct DenyList {
 #[derive(FromArgs)]
 #[argh(subcommand, name = "--load-ko")]
 struct LoadKo {
+    #[argh(positional, greedy)]
+    args: Vec<String>,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "load")]
+struct LoadCmd {
     #[argh(positional, greedy)]
     args: Vec<String>,
 }
@@ -303,9 +311,9 @@ impl MagiskAction {
             DenyList(self::DenyList { mut args }) => {
                 return Ok(denylist_cli(&mut args));
             }
-            LoadKo(self::LoadKo { args }) => {
+            LoadKo(self::LoadKo { args }) | LoadCmd(self::LoadCmd { args }) => {
                 if args.is_empty() {
-                    eprintln!("Usage: magisk --load-ko FILE [PARAMS...]");
+                    eprintln!("Usage: magisk load FILE.ko [PARAMS...]");
                     return Ok(1);
                 }
                 let params = args[1..].join(" ");

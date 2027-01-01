@@ -76,16 +76,9 @@ fun ExperimentalScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
             ) {
-                val summary = buildString {
-                    append(stringResource(CoreR.string.settings_avc_spoof_summary))
-                    if (!uiState.avcSpoofLoaded) {
-                        append('\n')
-                        append(stringResource(CoreR.string.settings_avc_spoof_not_loaded))
-                    }
-                }
                 SettingsSwitch(
                     title = stringResource(CoreR.string.settings_avc_spoof),
-                    summary = summary,
+                    summary = stringResource(CoreR.string.settings_avc_spoof_summary),
                     checked = uiState.avcSpoofEnabled,
                     onCheckedChange = viewModel::toggleAvcSpoof,
                 )
@@ -117,17 +110,6 @@ fun ExperimentalScreen(
                     uiState.kpatchKpmCount?.let {
                         append('\n')
                         append(stringResource(CoreR.string.settings_kpatch_lkm_kpm, it))
-                    }
-                    uiState.kpatchKernel?.let {
-                        append('\n')
-                        append(stringResource(CoreR.string.settings_kpatch_lkm_kernel, it))
-                    }
-                    append('\n')
-                    val candidate = uiState.kpatchCandidate
-                    if (candidate != null) {
-                        append(stringResource(CoreR.string.settings_kpatch_lkm_candidate, candidate))
-                    } else {
-                        append(stringResource(CoreR.string.settings_kpatch_lkm_no_candidate))
                     }
                 }
                 SettingsSwitch(

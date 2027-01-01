@@ -247,7 +247,7 @@
     <string name="settings_avc_spoof_not_loaded">内置 AVC 日志伪装会在 KernelPatch LKM 加载后自动生效，开关状态已保存</string>
     <string name="settings_avc_spoof_failed">修改 AVC 伪装设置失败</string>
     <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
-    <string name="settings_kpatch_lkm_summary">在 post-fs-data 阶段加载内置的 KernelPatch-Next 内核模块</string>
+    <string name="settings_kpatch_lkm_summary">开机加载内置的 KernelPatch-Next 内核模块</string>
     <string name="settings_kpatch_lkm_loaded">已加载（版本 %1$s）</string>
     <string name="settings_kpatch_lkm_loaded_unknown">已加载</string>
     <string name="settings_kpatch_lkm_not_loaded">未加载</string>

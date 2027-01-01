@@ -466,36 +466,40 @@ fn kpatch_search_dirs() -> Vec<std::path::PathBuf> {
     dirs
 }
 
-fn materialize_embedded_kpatch_lkm(
-    name: &str,
-    bytes: &[u8],
-) -> Option<std::path::PathBuf> {
-    let dir = Path::new(KPATCH_SUBDIR).join(MODULE_KO_DIR);
-    if let Err(e) = fs::create_dir_all(&dir) {
-        warn!("kpatch: failed to create {}: {e}", dir.display());
-        return None;
-    }
-    let path = dir.join(name);
-    let up_to_date = fs::metadata(&path)
-        .map(|m| m.len() == bytes.len() as u64)
-        .unwrap_or(false);
-    if !up_to_date {
-        if let Err(e) = fs::write(&path, bytes) {
-            warn!("kpatch: failed to write embedded LKM {}: {e}", path.display());
-            return None;
-        }
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
-    }
-    Some(path)
+enum KpatchCandidate {
+    File {
+        score: u32,
+        path: std::path::PathBuf,
+    },
+    Embedded {
+        score: u32,
+        name: &'static str,
+        bytes: &'static [u8],
+    },
 }
 
-/// Pick the KernelPatch LKM that best matches the running kernel.
-fn find_kpatch_lkm() -> Option<std::path::PathBuf> {
+impl KpatchCandidate {
+    fn score(&self) -> u32 {
+        match self {
+            KpatchCandidate::File { score, .. } | KpatchCandidate::Embedded { score, .. } => *score,
+        }
+    }
+
+    fn order(&self) -> u8 {
+        match self {
+            KpatchCandidate::File { .. } => 0,
+            KpatchCandidate::Embedded { .. } => 1,
+        }
+    }
+}
+
+fn kpatch_candidates() -> Vec<KpatchCandidate> {
     let release = kernel_release();
     let mm = parse_kernel_mm(&release);
     let kmi = detect_kmi();
     let android = android_version_label();
-    let mut best: Option<(u32, std::path::PathBuf)> = None;
+    let mut candidates = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
     for dir in kpatch_search_dirs() {
         let rd = match fs::read_dir(&dir) {
             Ok(rd) => rd,
@@ -513,40 +517,123 @@ fn find_kpatch_lkm() -> Option<std::path::PathBuf> {
             let Some(score) = kpatch_name_score(name, &kmi, &mm, &android) else {
                 continue;
             };
-            if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
-                best = Some((score, entry.path()));
+            if !names.insert(name.to_string()) {
+                continue;
             }
+            candidates.push(KpatchCandidate::File {
+                score,
+                path: entry.path(),
+            });
         }
     }
-
-    let mut embedded_best: Option<(u32, &str, &[u8])> = None;
     for &(name, bytes) in EMBEDDED_KPATCH_KOS {
+        if names.contains(name) {
+            continue;
+        }
         let Some(score) = kpatch_name_score(name, &kmi, &mm, &android) else {
             continue;
         };
-        if embedded_best
-            .as_ref()
-            .map(|(s, _, _)| score > *s)
-            .unwrap_or(true)
-        {
-            embedded_best = Some((score, name, bytes));
-        }
+        candidates.push(KpatchCandidate::Embedded { score, name, bytes });
     }
-    if let Some((embedded_score, name, bytes)) = embedded_best {
-        let existing_score = best.as_ref().map(|(s, _)| *s).unwrap_or(0);
-        if embedded_score > existing_score
-            && let Some(path) = materialize_embedded_kpatch_lkm(name, bytes)
-        {
-            info!(
-                "kpatch: using embedded KernelPatch LKM {} at {}",
-                name,
+    candidates.sort_by(|a, b| {
+        b.score()
+            .cmp(&a.score())
+            .then_with(|| a.order().cmp(&b.order()))
+    });
+    candidates
+}
+
+fn materialize_embedded_kpatch_lkm(
+    name: &str,
+    bytes: &[u8],
+) -> Option<(std::path::PathBuf, bool)> {
+    let dir = Path::new(KPATCH_SUBDIR).join(MODULE_KO_DIR);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        warn!("kpatch: failed to create {}: {e}", dir.display());
+        return None;
+    }
+    let path = dir.join(name);
+    let existed = path.is_file();
+    let up_to_date = fs::metadata(&path)
+        .map(|m| m.len() == bytes.len() as u64)
+        .unwrap_or(false);
+    if !up_to_date {
+        if let Err(e) = fs::write(&path, bytes) {
+            warn!(
+                "kpatch: failed to write embedded LKM {}: {e}",
                 path.display()
             );
-            return Some(path);
+            return None;
+        }
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+    }
+    Some((path, !existed))
+}
+
+/// Pick the KernelPatch LKM that best matches the running kernel.
+fn find_kpatch_lkm() -> Option<std::path::PathBuf> {
+    for candidate in kpatch_candidates() {
+        match candidate {
+            KpatchCandidate::File { path, .. } => return Some(path),
+            KpatchCandidate::Embedded { name, bytes, .. } => {
+                if let Some((path, _)) = materialize_embedded_kpatch_lkm(name, bytes) {
+                    info!(
+                        "kpatch: materialized embedded KernelPatch LKM {} at {}",
+                        name,
+                        path.display()
+                    );
+                    return Some(path);
+                }
+            }
         }
     }
+    None
+}
 
-    best.map(|(_, p)| p)
+fn try_load_kpatch_candidates(
+    mut on_try: impl FnMut(&Path),
+    mut on_fail: impl FnMut(&Path, &str),
+) -> Result<std::path::PathBuf, String> {
+    let candidates = kpatch_candidates();
+    if candidates.is_empty() {
+        return Err(format!("no KernelPatch LKM candidate found; {KPATCH_KO_HINT}"));
+    }
+    let mut last_err = String::new();
+    for candidate in candidates {
+        let (path, created) = match candidate {
+            KpatchCandidate::File { path, .. } => (path, false),
+            KpatchCandidate::Embedded { name, bytes, .. } => {
+                match materialize_embedded_kpatch_lkm(name, bytes) {
+                    Some(v) => v,
+                    None => continue,
+                }
+            }
+        };
+        on_try(&path);
+        match try_load(&path, "") {
+            Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
+                if kpatch_lkm_ready() {
+                    return Ok(path);
+                }
+                return Err(format!(
+                    "{} was loaded but supercall 45 is not responding",
+                    path.display()
+                ));
+            }
+            Err(e) => {
+                on_fail(&path, &e);
+                if created {
+                    let _ = fs::remove_file(&path);
+                }
+                last_err = format!("{}: {e}", path.display());
+            }
+        }
+    }
+    if last_err.is_empty() {
+        Err(format!("no usable KernelPatch LKM candidate; {KPATCH_KO_HINT}"))
+    } else {
+        Err(format!("failed to load KernelPatch LKM ({last_err})"))
+    }
 }
 
 fn kpatch_info_line() -> String {
@@ -568,30 +655,18 @@ fn load_kpatch_lkm(enabled: bool) {
         info!("kpatch: KernelPatch LKM already active");
         return;
     }
-    let Some(ko) = find_kpatch_lkm() else {
-        return;
-    };
-    match try_load(&ko, "") {
-        Ok(LoadOutcome::Loaded) => {
-            info!("kpatch: loaded KernelPatch LKM {}", ko.display());
+    match try_load_kpatch_candidates(
+        |path| info!("kpatch: trying KernelPatch LKM {}", path.display()),
+        |path, err| warn!("kpatch: failed to load {}: {err}", path.display()),
+    ) {
+        Ok(path) => {
+            let ver = kpatch_lkm_version().unwrap_or_else(|| "unknown".to_string());
+            info!(
+                "kpatch: KernelPatch LKM active from {} (version {ver})",
+                path.display()
+            );
         }
-        Ok(LoadOutcome::AlreadyLoaded) => {
-            info!("kpatch: KernelPatch LKM {} already loaded", ko.display());
-        }
-        Err(e) => {
-            error!("kpatch: failed to load {}: {e}", ko.display());
-            return;
-        }
-    }
-    if kpatch_lkm_ready() {
-        if let Some(ver) = kpatch_lkm_version() {
-            info!("kpatch: KernelPatch LKM active (version {ver})");
-        }
-    } else {
-        warn!(
-            "kpatch: {} was loaded but the supercall channel is not responding",
-            ko.display()
-        );
+        Err(e) => error!("kpatch: {e}"),
     }
 }
 
@@ -626,36 +701,43 @@ pub fn load_kpatch_lkm_manual() -> i32 {
         println!("kpatch: already loaded (version {ver})");
         return 0;
     }
-    let Some(ko) = find_kpatch_lkm() else {
-        eprintln!("kpatch: kernelpatch.ko not found; {KPATCH_KO_HINT}");
-        return 1;
-    };
-    match try_load(&ko, "") {
-        Ok(LoadOutcome::Loaded) => println!("kpatch: loaded {}", ko.display()),
-        Ok(LoadOutcome::AlreadyLoaded) => println!("kpatch: {} already loaded", ko.display()),
+    match try_load_kpatch_candidates(
+        |path| println!("kpatch: trying {}", path.display()),
+        |path, err| eprintln!("kpatch: failed to load {}: {err}", path.display()),
+    ) {
+        Ok(path) => {
+            println!("kpatch: loaded {}", path.display());
+            if let Some(ver) = kpatch_lkm_version() {
+                println!("kpatch: active (version {ver})");
+            }
+            0
+        }
         Err(e) => {
-            eprintln!("kpatch: failed to load {}: {e}", ko.display());
-            return 1;
+            eprintln!("kpatch: {e}");
+            1
         }
-    }
-    if kpatch_lkm_ready() {
-        if let Some(ver) = kpatch_lkm_version() {
-            println!("kpatch: active (version {ver})");
-        }
-        0
-    } else {
-        eprintln!(
-            "kpatch: {} was loaded but supercall 45 is not responding",
-            ko.display()
-        );
-        1
     }
 }
 
-/// Load kernel modules shipped in the `kernel/` directory of enabled modules.
+/// Load kernel modules shipped in Magisk-internal directories and in the
+/// `kernel/` directory of enabled modules.
 pub fn load_kernel_modules(kpatch_enabled: bool) {
     // KernelPatch first: KPM modules and module scripts may depend on it.
     load_kpatch_lkm(kpatch_enabled);
+
+    // Auto-load extra .ko files placed in Magisk-managed locations
+    // (kernelpatch*.ko entries are skipped here and handled above).
+    for (dir, label) in [
+        ("/data/adb/magisk/kp-next/kernel", "magisk/kp-next/kernel"),
+        ("/data/adb/magisk/kp-next", "magisk/kp-next"),
+        ("/data/adb/magisk/kernel", "magisk/kernel"),
+        ("/data/adb/magisk", "magisk"),
+    ] {
+        let path = Path::new(dir);
+        if path.is_dir() {
+            load_dir(path, label);
+        }
+    }
 
     let root = Path::new(MODULEROOT);
     let mut modules = Vec::new();
