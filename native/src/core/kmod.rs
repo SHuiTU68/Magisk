@@ -303,8 +303,31 @@ fn kp_supercall(cmd: libc::c_long) -> Option<libc::c_long> {
     }
 }
 
+/// Marker recording that the KernelPatch LKM we shipped has been loaded in
+/// the current boot. The supercall channel is only probed when this marker
+/// exists: blindly issuing syscall 45 may reach a foreign in-kernel
+/// KernelPatch handler (e.g. a pre-patched kernel) with undefined results.
+const KPATCH_LKM_MARKER: &str = "/data/adb/magisk/kp-next/.lkm_active";
+
+fn mark_kpatch_lkm_active() {
+    if let Some(parent) = Path::new(KPATCH_LKM_MARKER).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(KPATCH_LKM_MARKER, b"1");
+}
+
+fn clear_kpatch_lkm_marker() {
+    let _ = fs::remove_file(KPATCH_LKM_MARKER);
+}
+
 /// Whether the KernelPatch LKM backend is loaded and its supercall works.
 pub fn kpatch_lkm_ready() -> bool {
+    if !cfg!(target_arch = "aarch64") {
+        return false;
+    }
+    if !Path::new(KPATCH_LKM_MARKER).exists() {
+        return false;
+    }
     kp_supercall(SUPERCALL_HELLO) == Some(SUPERCALL_HELLO_MAGIC)
 }
 
@@ -338,10 +361,11 @@ fn kernel_release() -> String {
             return release.to_string();
         }
     }
-    if let Ok(version) = fs::read_to_string("/proc/version") {
-        if let Some(release) = version.split_whitespace().nth(2) {
-            return release.to_string();
-        }
+    if let Some(release) = fs::read_to_string("/proc/version")
+        .ok()
+        .and_then(|version| version.split_whitespace().nth(2).map(str::to_string))
+    {
+        return release;
     }
     String::new()
 }
@@ -648,6 +672,7 @@ fn try_load_kpatch_candidates(
         on_try(&path);
         match try_load(&path, "") {
             Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
+                mark_kpatch_lkm_active();
                 if kpatch_lkm_ready() {
                     return Ok(path);
                 }
@@ -680,6 +705,8 @@ fn kpatch_info_line() -> String {
 
 /// Load KernelPatch LKM during post-fs-data before any other kernel module.
 fn load_kpatch_lkm(enabled: bool) {
+    // Modules never survive a reboot, so drop the previous boot's marker.
+    clear_kpatch_lkm_marker();
     if !enabled {
         info!("kpatch: disabled by setting, skipping KernelPatch LKM");
         return;
@@ -814,12 +841,18 @@ pub fn load_ko_manual(path: &str, params: &str) -> i32 {
         return 1;
     }
     match try_load(file, params) {
-        Ok(LoadOutcome::Loaded) => {
-            println!("{path}: loaded");
-            0
-        }
-        Ok(LoadOutcome::AlreadyLoaded) => {
-            println!("{path}: already loaded");
+        Ok(outcome @ (LoadOutcome::Loaded | LoadOutcome::AlreadyLoaded)) => {
+            if is_kpatch_ko(&file.file_name().unwrap_or_default().to_string_lossy()) {
+                mark_kpatch_lkm_active();
+            }
+            match outcome {
+                LoadOutcome::Loaded => {
+                    println!("{path}: loaded");
+                }
+                _ => {
+                    println!("{path}: already loaded");
+                }
+            }
             0
         }
         Err(e) => {

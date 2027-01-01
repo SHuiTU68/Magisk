@@ -5,6 +5,7 @@ import com.topjohnwu.magisk.arch.BaseViewModel
 import com.topjohnwu.magisk.core.AppContext
 import com.topjohnwu.magisk.ui.webui.KpatchRuntime
 import com.topjohnwu.superuser.Shell
+import timber.log.Timber
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,15 +42,36 @@ class ExperimentalViewModel : BaseViewModel() {
         }
     }
 
-    private fun runMagisk(args: String): List<String> = runCatching {
-        Shell.cmd(args).exec().out
-    }.getOrDefault(emptyList())
+    private data class StatusQuery(
+        val state: ExperimentalUiState,
+        val statusKnown: Boolean,
+    )
 
-    private suspend fun queryStatus(): ExperimentalUiState {
+    private fun runMagisk(args: String): List<String> {
+        val result = runCatching { Shell.cmd(args).exec() }.getOrNull() ?: return emptyList()
+        if (!result.isSuccess) {
+            Timber.tag("Experimental").w(
+                "%s failed (code %d): %s",
+                args,
+                result.code,
+                result.err.joinToString("\n").ifEmpty { "(no stderr)" },
+            )
+        }
+        return result.out
+    }
+
+    private suspend fun queryStatus(): ExperimentalUiState = queryStatusFull().state
+
+    private suspend fun queryStatusFull(): StatusQuery {
         val (avcOut, kpatchOut) = withContext(Dispatchers.IO) {
             runMagisk("magisk --avc-spoof status") to
                 runMagisk("magisk --kp-lkm status")
         }
+
+        // If the CLI produced no recognizable output, the query result is not
+        // trustworthy and toggles should keep their optimistic state.
+        val avcKnown = avcOut.any { it.startsWith("module:") }
+        val kpatchKnown = kpatchOut.any { it.startsWith("module:") }
 
         val avcLoaded = avcOut.any { it.contains("module: loaded") }
         val avcEnabled = if (avcLoaded) {
@@ -73,7 +95,7 @@ class ExperimentalViewModel : BaseViewModel() {
         val bootSetting = kpatchField("boot setting: ") ?: ""
         val kpatchEnabled = bootSetting.startsWith("enabled")
 
-        return ExperimentalUiState(
+        val state = ExperimentalUiState(
             avcSpoofLoaded = avcLoaded,
             avcSpoofEnabled = avcEnabled,
             kpatchLoaded = kpatchLoaded,
@@ -83,6 +105,7 @@ class ExperimentalViewModel : BaseViewModel() {
             kpatchCandidate = candidate,
             kpatchKernel = kpatchField("kernel: "),
         )
+        return StatusQuery(state, avcKnown && kpatchKnown)
     }
 
     fun toggleAvcSpoof(enabled: Boolean) {
@@ -95,8 +118,9 @@ class ExperimentalViewModel : BaseViewModel() {
             if (result == null || !result.isSuccess) {
                 _uiState.update { it.copy(avcSpoofEnabled = !enabled) }
                 showToast(CoreR.string.settings_avc_spoof_failed)
+            } else {
+                mergeStatus { it.copy(avcSpoofEnabled = enabled) }
             }
-            _uiState.value = queryStatus()
         }
     }
 
@@ -110,8 +134,23 @@ class ExperimentalViewModel : BaseViewModel() {
             if (result == null || !result.isSuccess) {
                 _uiState.update { it.copy(kpatchEnabled = !enabled) }
                 showToast(CoreR.string.settings_kpatch_lkm_failed)
+            } else {
+                mergeStatus { it.copy(kpatchEnabled = enabled) }
             }
-            _uiState.value = queryStatus()
+        }
+    }
+
+    /**
+     * Refresh the status after a successful toggle. When the status query
+     * could not be read, keep the optimistic toggle state instead of letting
+     * the switch bounce back.
+     */
+    private suspend fun mergeStatus(optimistic: (ExperimentalUiState) -> ExperimentalUiState) {
+        val query = queryStatusFull()
+        _uiState.value = if (query.statusKnown) {
+            query.state
+        } else {
+            optimistic(query.state)
         }
     }
 }

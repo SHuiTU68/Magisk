@@ -1103,7 +1103,7 @@ pub fn sanitize_exposed_mounts() {
             }
             continue;
         }
-        if mount_sanitized_overlay(&parent, &[layer.clone()]) {
+        if mount_sanitized_overlay(&parent, std::slice::from_ref(&layer)) {
             info!(
                 "mount: replaced {} exposed file bind mount(s) under {} with OverlayFS",
                 copied.len(),

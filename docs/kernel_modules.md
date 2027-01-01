@@ -150,3 +150,20 @@ KPatch-Next-Module-EXP 模块的 `post-fs-data.sh`、`service.sh` 会在模块�
 `kpatch event` / `kpatch kpm load`。因为 KernelPatch LKM 在模块脚本执行前就已加载，这些命令无需修改
 即可使用；把对应 KMI 的 `kernelpatch.ko` 放进 `/data/adb/magisk/`（或 `/data/adb/magisk/kp-next/`、模块 `kernel/` 目录）后
 重启即可。也可以在设置 → 实验性功能中直接切换 **KPatch-Next LKM** 开关（等价于 `magisk --kp-lkm on|off`），页面会显示是否已加载、版本、KPM 数量与候选 ko。
+
+## 超级调用探测安全门控
+
+`magisk --kp-lkm` 与 AVC 伪装的 KPM 后端都依赖 KernelPatch 超级调用（syscall 45）。
+为避免在内核本身已内置其他 KernelPatch 实现（例如 tosya / WanAnH 内核）时把未编码的
+supercall 误发给它们，magisk 只在本内核模块已于本次开机内成功加载后才探测超级调用通道：
+
+- 开机 `post-fs-data` 加载（或 `magisk load` 手动加载）`kernelpatch.ko` 成功后，会在
+  `/data/adb/magisk/kp-next/.lkm_active` 写入标记；
+- `kpatch_lkm_ready()` 先检查该标记，存在时才发送 hello supercall；
+- 每次开机加载器启动前都会清除旧标记，因此标记始终对应当前开机的真实加载状态。
+
+## 集成 kpatch 用户态工具
+
+`kpatch` 命令行二进制（aarch64）已内嵌进 magisk 本体，开机 post-fs-data 阶段会自动释放到
+`/data/adb/magisk/kp-next/runtime/bin/kpatch`（并建立指向 Magisk busybox 的符号链接），
+因此 KPM 自动加载、rehook、应用排除等开机钩子不依赖 Magisk App 预先解压运行时。

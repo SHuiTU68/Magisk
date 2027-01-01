@@ -365,8 +365,8 @@ fn avc_spoof_cli(action: &str) -> i32 {
                 enable as i32
             );
             if db_exec_sql(&sql).is_err() {
+                // Same as --kp-lkm: persisting must not fail the toggle.
                 eprintln!("avc-spoof: failed to save setting to magisk.db");
-                return 1;
             }
             match crate::kmod::set_avc_spoof(enable) {
                 Ok(()) => {
@@ -432,8 +432,10 @@ fn kpatch_lkm_cli(action: &str, args: &[String]) -> i32 {
                 enable as i32
             );
             if db_exec_sql(&sql).is_err() {
+                // The toggle in the app must not bounce back when the daemon
+                // cannot be reached; warn and keep going so the switch state
+                // and the immediate load attempt still happen.
                 eprintln!("kpatch: failed to save setting to magisk.db");
-                return 1;
             }
             if enable {
                 let rc = crate::kmod::load_kpatch_lkm_manual();
