@@ -20,3 +20,6 @@
 *.ttf binary
 app/apk/src/main/assets/kpatch/runtime/bin/* binary
 app/apk/src/main/assets/kpatch/runtime/bin/kpimg binary
+
+native/src/core/kp_lkm/*.ko binary
+*.kpm binary

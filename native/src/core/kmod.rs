@@ -234,7 +234,45 @@ fn load_dir(dir: &Path, label: &str) {
 const KPATCH_DIR: &str = "/data/adb/magisk";
 const KPATCH_SUBDIR: &str = "/data/adb/magisk/kp-next";
 const KPATCH_LEGACY_DIR: &str = "/data/adb/kp-next";
-const KPATCH_KO_HINT: &str = "place kernelpatch.ko or a KMI-specific <kmi>_kernelpatch.ko in /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kernel/ or an enabled module's kernel/ directory";
+const KPATCH_KO_HINT: &str = "using the built-in KernelPatch LKM variants; you may also place kernelpatch.ko or <kmi>_kernelpatch.ko in /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kp-next/kernel/ or an enabled module's kernel/ directory";
+
+// Built-in KernelPatch-Next LKM variants (release 0.13.16). The best match
+// for the running kernel is materialized under /data/adb/magisk/kp-next so
+// LKM mode works out of the box without shipping a separate Magisk module.
+const EMBEDDED_KPATCH_KOS: &[(&str, &[u8])] = &[
+    (
+        "android12-5.10_kernelpatch.ko",
+        include_bytes!("kp_lkm/android12-5.10_kernelpatch.ko"),
+    ),
+    (
+        "android13-5.10_kernelpatch.ko",
+        include_bytes!("kp_lkm/android13-5.10_kernelpatch.ko"),
+    ),
+    (
+        "android13-5.15_kernelpatch.ko",
+        include_bytes!("kp_lkm/android13-5.15_kernelpatch.ko"),
+    ),
+    (
+        "android14-5.15_kernelpatch.ko",
+        include_bytes!("kp_lkm/android14-5.15_kernelpatch.ko"),
+    ),
+    (
+        "android14-6.1_kernelpatch.ko",
+        include_bytes!("kp_lkm/android14-6.1_kernelpatch.ko"),
+    ),
+    (
+        "android15-6.6_kernelpatch.ko",
+        include_bytes!("kp_lkm/android15-6.6_kernelpatch.ko"),
+    ),
+    (
+        "android16-6.12_kernelpatch.ko",
+        include_bytes!("kp_lkm/android16-6.12_kernelpatch.ko"),
+    ),
+    (
+        "android17-6.18_kernelpatch.ko",
+        include_bytes!("kp_lkm/android17-6.18_kernelpatch.ko"),
+    ),
+];
 
 const SUPER_SYSCALL_NR: libc::c_long = 45;
 const SUPERCALL_HELLO: libc::c_long = 0x1000;
@@ -323,11 +361,26 @@ fn android_version_label() -> Option<u32> {
     }
 }
 
+fn kmi_android_for_mm(major: u32, minor: u32) -> Option<u32> {
+    match (major, minor) {
+        (6, 1) => Some(14),
+        (6, 6) => Some(15),
+        (6, 12) => Some(16),
+        (6, 18) => Some(17),
+        _ => None,
+    }
+}
+
 /// Detect the GKI KMI name like `android15-6.6` from the running kernel.
+/// For 6.x kernels the KMI is determined by the kernel minor version rather
+/// than the OS release (e.g. OnePlus Android 17 devices can still run the
+/// android15-6.6 KMI).
 pub fn detect_kmi() -> Option<String> {
     let release = kernel_release();
     let (major, minor) = parse_kernel_mm(&release)?;
-    let android = android_version_label()?;
+    let android = parse_android_from_release(&release)
+        .or_else(|| kmi_android_for_mm(major, minor))
+        .or_else(android_version_label)?;
     Some(format!("android{android}-{major}.{minor}"))
 }
 
@@ -413,6 +466,29 @@ fn kpatch_search_dirs() -> Vec<std::path::PathBuf> {
     dirs
 }
 
+fn materialize_embedded_kpatch_lkm(
+    name: &str,
+    bytes: &[u8],
+) -> Option<std::path::PathBuf> {
+    let dir = Path::new(KPATCH_SUBDIR).join(MODULE_KO_DIR);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        warn!("kpatch: failed to create {}: {e}", dir.display());
+        return None;
+    }
+    let path = dir.join(name);
+    let up_to_date = fs::metadata(&path)
+        .map(|m| m.len() == bytes.len() as u64)
+        .unwrap_or(false);
+    if !up_to_date {
+        if let Err(e) = fs::write(&path, bytes) {
+            warn!("kpatch: failed to write embedded LKM {}: {e}", path.display());
+            return None;
+        }
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o644));
+    }
+    Some(path)
+}
+
 /// Pick the KernelPatch LKM that best matches the running kernel.
 fn find_kpatch_lkm() -> Option<std::path::PathBuf> {
     let release = kernel_release();
@@ -442,6 +518,34 @@ fn find_kpatch_lkm() -> Option<std::path::PathBuf> {
             }
         }
     }
+
+    let mut embedded_best: Option<(u32, &str, &[u8])> = None;
+    for &(name, bytes) in EMBEDDED_KPATCH_KOS {
+        let Some(score) = kpatch_name_score(name, &kmi, &mm, &android) else {
+            continue;
+        };
+        if embedded_best
+            .as_ref()
+            .map(|(s, _, _)| score > *s)
+            .unwrap_or(true)
+        {
+            embedded_best = Some((score, name, bytes));
+        }
+    }
+    if let Some((embedded_score, name, bytes)) = embedded_best {
+        let existing_score = best.as_ref().map(|(s, _)| *s).unwrap_or(0);
+        if embedded_score > existing_score
+            && let Some(path) = materialize_embedded_kpatch_lkm(name, bytes)
+        {
+            info!(
+                "kpatch: using embedded KernelPatch LKM {} at {}",
+                name,
+                path.display()
+            );
+            return Some(path);
+        }
+    }
+
     best.map(|(_, p)| p)
 }
 
@@ -610,7 +714,7 @@ pub fn load_ko_manual(path: &str, params: &str) -> i32 {
 const AVC_SPOOF_PARAM: &str = "/sys/module/avc_spoof/parameters/enabled";
 const AVC_SPOOF_KO: &str = "avc_spoof.ko";
 const AVC_SPOOF_KPM_NAME: &str = "avc-spoof";
-const AVC_SPOOF_KPM_PATH: &str = "/data/adb/magisk/avc_spoof.kpm";
+const AVC_SPOOF_KPM_PATH: &str = "/data/adb/magisk/kp-next/avc_spoof.kpm";
 const AVC_SPOOF_KPM_BYTES: &[u8] = include_bytes!("../../../tools/avc_spoof/avc_spoof.kpm");
 
 fn avc_spoof_param_loaded() -> bool {
@@ -683,6 +787,8 @@ fn kpatch_kpm_control(name: &str, args: &str) -> Result<String, String> {
 }
 
 fn ensure_avc_spoof_kpm_file() -> Result<(), String> {
+    // Drop the legacy obvious file left by older builds.
+    let _ = fs::remove_file("/data/adb/magisk/avc_spoof.kpm");
     let path = Path::new(AVC_SPOOF_KPM_PATH);
     let up_to_date = fs::metadata(path)
         .map(|m| m.len() == AVC_SPOOF_KPM_BYTES.len() as u64)

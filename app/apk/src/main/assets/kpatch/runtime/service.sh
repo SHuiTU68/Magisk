@@ -1,7 +1,7 @@
 #!/system/bin/sh
 # Integrated KPatch-Next late_start service hook (ported from KPatch-Next-Module-EXP).
 MODDIR=${0%/*}
-KPNDIR="/data/adb/kp-next"
+KPNDIR="/data/adb/magisk/kp-next"
 PATH="$MODDIR/bin:$PATH"
 CONFIG="$KPNDIR/package_config"
 REHOOK="$(cat "$KPNDIR/rehook" 2>/dev/null)"
@@ -14,6 +14,17 @@ fi
 rm -f "$MODDIR/unresolved"
 
 for kpm in "$KPNDIR"/kpm/*.kpm; do
+    [ -s "$kpm" ] || continue
+    kpatch kpm load "$kpm" >/dev/null 2>&1 || true
+done
+
+# KernelPatch's built-in autoload points at the old top-level directory; load
+# installed KPMs from the migrated Magisk-internal location as well.
+for dir in "$KPNDIR"/installed-kpm/*; do
+    [ -d "$dir" ] || continue
+    [ -e "$dir/disable" ] && continue
+    name=${dir##*/}
+    kpm="$dir/$name.kpm"
     [ -s "$kpm" ] || continue
     kpatch kpm load "$kpm" >/dev/null 2>&1 || true
 done

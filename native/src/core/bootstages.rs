@@ -157,11 +157,10 @@ impl MagiskD {
         // enabled by default unless explicitly turned off in the database.
         let kpatch_enabled = self.get_db_setting(DbEntryKey::KpatchLkm) != 0;
         crate::kmod::load_kernel_modules(kpatch_enabled);
-        match self.get_db_setting(DbEntryKey::AvcSpoof) {
-            1 => crate::kmod::apply_avc_spoof(true),
-            0 => crate::kmod::apply_avc_spoof(false),
-            _ => {}
-        }
+        // AVC log spoofing is part of the built-in hiding layer and is
+        // enabled unless explicitly turned off in settings.
+        let avc_spoof_enabled = self.get_db_setting(DbEntryKey::AvcSpoof) != 0;
+        crate::kmod::apply_avc_spoof(avc_spoof_enabled);
         run_kpatch_hook("post-fs-data.sh", true);
 
         exec_common_scripts(cstr!("post-fs-data"));
@@ -248,7 +247,8 @@ impl MagiskD {
     }
 }
 
-const KPATCH_RUNTIME_DIR: &str = "/data/adb/kp-next/runtime";
+const KPATCH_RUNTIME_DIR: &str = "/data/adb/magisk/kp-next/runtime";
+const KPATCH_LEGACY_RUNTIME_DIR: &str = "/data/adb/kp-next/runtime";
 const KPATCH_MODULE_DIR: &str = "/data/adb/modules/KPatch-Next";
 
 // If the standalone KPatch-Next Magisk module is installed and enabled, let
@@ -259,10 +259,13 @@ fn run_kpatch_hook(script: &str, wait: bool) {
     if module_dir.is_dir() && !module_dir.join("disable").exists() {
         return;
     }
-    let path = format!("{KPATCH_RUNTIME_DIR}/{script}");
-    if !std::path::Path::new(&path).is_file() {
+    let path = [KPATCH_RUNTIME_DIR, KPATCH_LEGACY_RUNTIME_DIR]
+        .iter()
+        .map(|dir| format!("{dir}/{script}"))
+        .find(|p| std::path::Path::new(p).is_file());
+    let Some(path) = path else {
         return;
-    }
+    };
     info!("* Running KPatch hook: {script}");
     if wait {
         if let Err(e) = Command::new("/system/bin/sh")

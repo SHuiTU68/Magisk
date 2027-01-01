@@ -154,7 +154,7 @@
     <string name="settings_denylist_config_title">Configure DenyList</string>
     <string name="settings_denylist_config_summary">Select the processes to be included on the denylist</string>
     <string name="settings_avc_spoof">AVC log spoof</string>
-    <string name="settings_avc_spoof_summary">Rewrite SELinux denials from the Magisk domain as priv_app</string>
+    <string name="settings_avc_spoof_summary">Disguise SELinux denials from the Magisk domain as an ordinary app (priv_app); enabled by default</string>
     <string name="settings_hosts_title">Systemless hosts</string>
     <string name="settings_hosts_summary">Systemless hosts support for ad blocking apps</string>
     <string name="settings_hosts_toast">Added systemless hosts module</string>
@@ -244,15 +244,15 @@
     <string name="module_action_webui">WebUI</string>
     <string name="settings_experimental_title">Experimental features</string>
     <string name="settings_experimental_summary">Experimental switches such as AVC log spoof</string>
-    <string name="settings_avc_spoof_not_loaded">No avc_spoof.ko or KernelPatch KPM detected. The setting is saved and applies once a backend is loaded.</string>
+    <string name="settings_avc_spoof_not_loaded">Built-in AVC spoofing activates automatically once KernelPatch LKM is loaded. The setting is saved for the next backend load.</string>
     <string name="settings_avc_spoof_failed">Failed to change AVC spoof setting</string>
     <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
-    <string name="settings_kpatch_lkm_summary">Load the KernelPatch-Next kernel module during post-fs-data</string>
+    <string name="settings_kpatch_lkm_summary">Load the built-in KernelPatch-Next kernel module during post-fs-data</string>
     <string name="settings_kpatch_lkm_loaded">Loaded (version %1$s)</string>
     <string name="settings_kpatch_lkm_loaded_unknown">Loaded</string>
     <string name="settings_kpatch_lkm_not_loaded">Not loaded</string>
     <string name="settings_kpatch_lkm_candidate">Module file: %1$s</string>
-    <string name="settings_kpatch_lkm_no_candidate">No matching kernelpatch.ko found. Put it in /data/adb/magisk/ or an enabled module\'s kernel/ directory.</string>
+    <string name="settings_kpatch_lkm_no_candidate">Built-in KernelPatch KMI modules are bundled and extracted to /data/adb/magisk/kp-next/kernel on demand</string>
     <string name="settings_kpatch_lkm_kernel">Kernel: %1$s</string>
     <string name="settings_kpatch_lkm_kpm">KPM modules: %1$d</string>
     <string name="settings_kpatch_lkm_failed">Failed to change KPatch-Next setting</string>

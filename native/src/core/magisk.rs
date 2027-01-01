@@ -27,7 +27,7 @@ Options:
    --remove-modules [-n]     remove all modules, reboot if -n is not provided
    --install-module ZIP      install a module zip file
    --load-ko FILE [PARAMS]   load a kernel module (.ko) into the kernel
-   --avc-spoof on|off|status toggle AVC log spoofing (needs avc_spoof.ko)
+   --avc-spoof on|off|status toggle built-in AVC log spoofing
    --kp-lkm ARGS             manage the KernelPatch (KPatch-Next) LKM backend
                              (status|load [FILE]|on|off)
 
@@ -384,9 +384,8 @@ fn avc_spoof_cli(action: &str) -> i32 {
                 .and_then(|lines| lines.into_iter().next())
                 .and_then(|line| line.split_once('=').map(|(_, v)| v.trim().to_string()));
             match saved.as_deref() {
-                Some("1") => println!("boot setting: enabled"),
                 Some("0") => println!("boot setting: disabled"),
-                _ => println!("boot setting: not set"),
+                _ => println!("boot setting: enabled (default)"),
             }
             0
         }
