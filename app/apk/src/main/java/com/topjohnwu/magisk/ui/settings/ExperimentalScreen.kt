@@ -35,7 +35,6 @@ import com.topjohnwu.magisk.core.R as CoreR
 fun ExperimentalScreen(
     viewModel: ExperimentalViewModel,
     onBack: () -> Unit,
-    onOpenKpatch: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -81,61 +80,6 @@ fun ExperimentalScreen(
                     summary = stringResource(CoreR.string.settings_avc_spoof_summary),
                     checked = uiState.avcSpoofEnabled,
                     onCheckedChange = viewModel::toggleAvcSpoof,
-                )
-            }
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-            ) {
-                val kpatchSummary = buildString {
-                    append(stringResource(CoreR.string.settings_kpatch_lkm_summary))
-                    append('\n')
-                    if (uiState.kpatchLoaded) {
-                        val version = uiState.kpatchVersion
-                        append(
-                            if (version != null) {
-                                stringResource(CoreR.string.settings_kpatch_lkm_loaded, version)
-                            } else {
-                                stringResource(CoreR.string.settings_kpatch_lkm_loaded_unknown)
-                            }
-                        )
-                    } else {
-                        append(stringResource(CoreR.string.settings_kpatch_lkm_not_loaded))
-                        uiState.kpatchError?.takeIf { it.isNotBlank() }?.let {
-                            append('\n')
-                            append(if (it.length > 240) it.take(240) + "…" else it)
-                        }
-                    }
-                    uiState.kpatchKpmCount?.let {
-                        append('\n')
-                        append(stringResource(CoreR.string.settings_kpatch_lkm_kpm, it))
-                    }
-                }
-                SettingsSwitch(
-                    title = stringResource(CoreR.string.settings_kpatch_lkm),
-                    summary = kpatchSummary,
-                    checked = uiState.kpatchEnabled,
-                    onCheckedChange = viewModel::toggleKpatch,
-                )
-            }
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 12.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-                ),
-            ) {
-                SettingsArrow(
-                    title = stringResource(CoreR.string.settings_kpatch_gui),
-                    summary = stringResource(CoreR.string.settings_kpatch_gui_summary),
-                    onClick = onOpenKpatch,
                 )
             }
         }

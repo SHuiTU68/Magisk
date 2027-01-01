@@ -27,9 +27,9 @@ Options:
    --remove-modules [-n]     remove all modules, reboot if -n is not provided
    --install-module ZIP      install a module zip file
    load FILE.ko [PARAMS]     load a kernel module (.ko) into the kernel
-   --avc-spoof on|off|status toggle built-in AVC log spoofing
-   --kp-lkm ARGS             manage the KernelPatch (KPatch-Next) LKM backend
-                             (status|load [FILE]|on|off)
+   load --list               list loaded and available kernel modules
+   load --unload MODULE      unload a loaded kernel module
+   --avc-spoof on|off|status toggle AVC log spoofing (avc_spoof.ko)
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -83,7 +83,6 @@ enum MagiskAction {
     LoadKo(LoadKo),
     LoadCmd(LoadCmd),
     AvcSpoof(AvcSpoof),
-    KpatchLkm(KpatchLkm),
     PreInitDevice(PreInitDevice),
 }
 
@@ -188,6 +187,10 @@ struct DenyList {
 #[derive(FromArgs)]
 #[argh(subcommand, name = "--load-ko")]
 struct LoadKo {
+    #[argh(switch, short = 'l', description = "list loaded and available kernel modules")]
+    list: bool,
+    #[argh(option, long = "unload", description = "unload a loaded kernel module")]
+    unload: Option<String>,
     #[argh(positional, greedy)]
     args: Vec<String>,
 }
@@ -195,6 +198,10 @@ struct LoadKo {
 #[derive(FromArgs)]
 #[argh(subcommand, name = "load")]
 struct LoadCmd {
+    #[argh(switch, short = 'l', description = "list loaded and available kernel modules")]
+    list: bool,
+    #[argh(option, long = "unload", description = "unload a loaded kernel module")]
+    unload: Option<String>,
     #[argh(positional, greedy)]
     args: Vec<String>,
 }
@@ -204,15 +211,6 @@ struct LoadCmd {
 struct AvcSpoof {
     #[argh(positional)]
     action: String,
-}
-
-#[derive(FromArgs)]
-#[argh(subcommand, name = "--kp-lkm")]
-struct KpatchLkm {
-    #[argh(positional)]
-    action: String,
-    #[argh(positional, greedy)]
-    args: Vec<String>,
 }
 
 #[derive(FromArgs)]
@@ -311,9 +309,18 @@ impl MagiskAction {
             DenyList(self::DenyList { mut args }) => {
                 return Ok(denylist_cli(&mut args));
             }
-            LoadKo(self::LoadKo { args }) | LoadCmd(self::LoadCmd { args }) => {
+            LoadKo(self::LoadKo { list, unload, args })
+            | LoadCmd(self::LoadCmd { list, unload, args }) => {
+                if list {
+                    return Ok(crate::kmod::list_ko_cli());
+                }
+                if let Some(name) = unload {
+                    return Ok(crate::kmod::unload_ko_manual(&name));
+                }
                 if args.is_empty() {
-                    eprintln!("Usage: magisk load FILE.ko [PARAMS...]");
+                    eprintln!(
+                        "Usage: magisk load FILE.ko [PARAMS...] | --list | --unload MODULE"
+                    );
                     return Ok(1);
                 }
                 let params = args[1..].join(" ");
@@ -321,9 +328,6 @@ impl MagiskAction {
             }
             AvcSpoof(self::AvcSpoof { action }) => {
                 return Ok(avc_spoof_cli(&action));
-            }
-            KpatchLkm(self::KpatchLkm { action, args }) => {
-                return Ok(kpatch_lkm_cli(&action, &args));
             }
             PreInitDevice(_) => {
                 let name = find_preinit_device();
@@ -359,13 +363,13 @@ fn avc_spoof_cli(action: &str) -> i32 {
             // Persist the boot setting first so the switch in the app can always
             // be toggled. The runtime backend is applied immediately when
             // available; otherwise the setting takes effect once a backend
-            // (avc_spoof.ko or KernelPatch-Next KPM) is loaded.
+            // (avc_spoof.ko) is loaded.
             let sql = format!(
                 "INSERT OR REPLACE INTO settings (key,value) VALUES('avc_spoof',{})",
                 enable as i32
             );
             if db_exec_sql(&sql).is_err() {
-                // Same as --kp-lkm: persisting must not fail the toggle.
+                // Persisting must not fail the toggle.
                 eprintln!("avc-spoof: failed to save setting to magisk.db");
             }
             match crate::kmod::set_avc_spoof(enable) {
@@ -399,56 +403,6 @@ fn avc_spoof_cli(action: &str) -> i32 {
         }
         _ => {
             eprintln!("Usage: magisk --avc-spoof on|off|status");
-            1
-        }
-    }
-}
-
-fn kpatch_lkm_cli(action: &str, args: &[String]) -> i32 {
-    match action {
-        "status" => {
-            for line in crate::kmod::kpatch_lkm_status_lines() {
-                println!("{line}");
-            }
-            let saved = db_exec_sql("SELECT value FROM settings WHERE key='kpatch_lkm'")
-                .ok()
-                .and_then(|lines| lines.into_iter().next())
-                .and_then(|line| line.split_once('=').map(|(_, v)| v.trim().to_string()));
-            match saved.as_deref() {
-                Some("0") => println!("boot setting: disabled"),
-                Some("1") => println!("boot setting: enabled"),
-                _ => println!("boot setting: enabled (default)"),
-            }
-            0
-        }
-        "load" => match args.first() {
-            Some(path) => crate::kmod::load_ko_manual(path, ""),
-            None => crate::kmod::load_kpatch_lkm_manual(),
-        },
-        "on" | "off" => {
-            let enable = action == "on";
-            let sql = format!(
-                "INSERT OR REPLACE INTO settings (key,value) VALUES('kpatch_lkm',{})",
-                enable as i32
-            );
-            if db_exec_sql(&sql).is_err() {
-                // The toggle in the app must not bounce back when the daemon
-                // cannot be reached; warn and keep going so the switch state
-                // and the immediate load attempt still happen.
-                eprintln!("kpatch: failed to save setting to magisk.db");
-            }
-            if enable {
-                let rc = crate::kmod::load_kpatch_lkm_manual();
-                if rc != 0 {
-                    eprintln!("kpatch: enabled for next boot (current load failed)");
-                }
-            } else {
-                println!("kpatch: disabled for next boot (already loaded module stays until reboot)");
-            }
-            0
-        }
-        _ => {
-            eprintln!("Usage: magisk --kp-lkm status|load [FILE]|on|off");
             1
         }
     }

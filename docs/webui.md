@@ -33,7 +33,7 @@ Material 色板映射到常见变量名（`--bg`、`--card`、`--line`、`--txt`
 淡入 + 缩放的过渡动画，页面加载完成后 WebView 内容再渐显，避免白屏突兀切换。
 
 所有响应都带有 `Access-Control-Allow-Origin: *`，`<script type="module" crossorigin>` 构建的
-Vite 页面（如 Zygisk Next、KPatch-Next）可以正常加载；小文件会先完整读入内存再交给 WebView，
+Vite 页面（如 Zygisk Next）可以正常加载；小文件会先完整读入内存再交给 WebView，
 避免大体积脚本读取中断导致白屏。
 
 ## JavaScript API
@@ -77,7 +77,3 @@ const modules = JSON.parse(ksu.listModules());
 - **AVC 日志伪装**：开关始终显示，不再依赖 `avc_spoof.ko` 是否已加载。对应命令为
   `magisk --avc-spoof on|off`；开启时会尝试从已启用模块的 `kernel/avc_spoof.ko` 加载模块，
   未找到时提示失败。未加载状态下页面会额外显示提示文字，但勾选状态会回退到持久化的开机设置。
-- **KPatch-Next LKM**：控制 `post-fs-data` 阶段是否自动加载 `kernelpatch.ko`，对应命令为
-  `magisk --kp-lkm on|off`。页面会显示内核版本与 KMI、是否已加载及版本、KPM 数量，以及当前
-  检测到的候选 ko 文件（默认在 `/data/adb/magisk/`、`/data/adb/magisk/kp-next/` 或已启用模块的
-  `kernel/` 目录查找）。

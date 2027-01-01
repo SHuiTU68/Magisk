@@ -45,7 +45,4 @@ sealed interface Route : NavKey, Parcelable {
 
     @Parcelize
     data object Experimental : Route
-
-    @Parcelize
-    data object KPatch : Route
 }

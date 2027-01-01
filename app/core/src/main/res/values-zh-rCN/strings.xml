@@ -245,20 +245,7 @@
     <string name="module_action_webui">WebUI</string>
     <string name="settings_experimental_title">实验性功能</string>
     <string name="settings_experimental_summary">存放 AVC 日志伪装等实验性开关</string>
-    <string name="settings_avc_spoof_not_loaded">内置 AVC 日志伪装会在 KernelPatch LKM 加载后自动生效，开关状态已保存</string>
+    <string name="settings_avc_spoof_not_loaded">AVC 日志伪装会在 avc_spoof.ko 加载后生效，开关状态已保存</string>
     <string name="settings_avc_spoof_failed">修改 AVC 伪装设置失败</string>
-    <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
-    <string name="settings_kpatch_lkm_summary">开机加载内置的 KernelPatch-Next 内核模块</string>
-    <string name="settings_kpatch_lkm_loaded">已加载（版本 %1$s）</string>
-    <string name="settings_kpatch_lkm_loaded_unknown">已加载</string>
-    <string name="settings_kpatch_lkm_not_loaded">未加载</string>
-    <string name="settings_kpatch_lkm_candidate">模块文件：%1$s</string>
-    <string name="settings_kpatch_lkm_no_candidate">内置 KernelPatch KMI 模块会自动释放到 /data/adb/magisk/kp-next/kernel</string>
-    <string name="settings_kpatch_lkm_kernel">内核：%1$s</string>
-    <string name="settings_kpatch_lkm_kpm">KPM 模块数：%1$d</string>
-    <string name="settings_kpatch_lkm_failed">修改 KPatch-Next 设置失败</string>
-    <string name="settings_kpatch_gui">KPatch-Next 图形界面</string>
-    <string name="settings_kpatch_gui_summary">修补/取消修补 boot 镜像、管理 KPM 模块、重钩与排除应用</string>
-    <string name="settings_kpatch_gui_failed">无法准备 KPatch-Next 运行环境，需要 root 权限</string>
     <string name="webui_load_failed">WebUI 加载失败</string>
 </resources>

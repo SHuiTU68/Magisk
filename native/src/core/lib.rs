@@ -101,7 +101,6 @@ pub mod ffi {
         ZygiskConfig,
         BootloopCount,
         AvcSpoof,
-        KpatchLkm,
     }
 
     #[repr(i32)]

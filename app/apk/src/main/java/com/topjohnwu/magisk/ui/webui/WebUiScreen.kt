@@ -175,46 +175,6 @@ fun WebUiScreen(
     WebUiView(source = source, onBack = onBack, modifier = modifier)
 }
 
-@Composable
-fun KpatchWebUiScreen(
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val context = LocalContext.current
-    var state by remember { mutableStateOf(0) } // 0 = preparing, 1 = ready, 2 = failed
-    LaunchedEffect(Unit) {
-        state = if (KpatchRuntime.ensureExtracted(context)) 1 else 2
-    }
-    when (state) {
-        1 -> {
-            val source = remember {
-                WebUiSource(
-                    cacheKey = "kpatch",
-                    moduleInfoJson = buildKpatchInfoJson(),
-                    assetRoot = "kpatch/webroot",
-                )
-            }
-            WebUiView(source = source, onBack = onBack, modifier = modifier)
-        }
-        2 -> Box(
-            modifier = modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = stringResource(CoreR.string.settings_kpatch_gui_failed),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
-        else -> Box(
-            modifier = modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center,
-        ) {
-            CircularProgressIndicator()
-        }
-    }
-}
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebUiView(
@@ -685,24 +645,6 @@ private fun buildModuleInfoJson(key: Route.WebUi): String {
         put("managerVersionCode", com.topjohnwu.magisk.core.Info.env.versionCode)
     }.toString()
 }
-
-private fun buildKpatchInfoJson(): String = org.json.JSONObject().apply {
-    put("moduleDir", KpatchRuntime.RUNTIME_DIR)
-    put("modulePath", KpatchRuntime.RUNTIME_DIR)
-    put("webroot", "${KpatchRuntime.RUNTIME_DIR}/webroot")
-    put("id", "KPatch-Next")
-    put("moduleId", "KPatch-Next")
-    put("name", "KPatch-Next")
-    put("version", "0.0.10")
-    put("versionCode", 10)
-    put("author", "KOWX712")
-    put("description", "KPatch-Next integrated GUI")
-    put("hasWebUi", true)
-    put("manager", "magisk")
-    put("managerName", "Magisk")
-    put("managerVersion", com.topjohnwu.magisk.core.Info.env.versionString)
-    put("managerVersionCode", com.topjohnwu.magisk.core.Info.env.versionCode)
-}.toString()
 
 private fun corsHeaders(): MutableMap<String, String> = mutableMapOf(
     "Access-Control-Allow-Origin" to "*",

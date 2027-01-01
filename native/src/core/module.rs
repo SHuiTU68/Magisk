@@ -1029,8 +1029,6 @@ pub fn sanitize_exposed_mounts() {
         if attr.is_file() {
             if mount.target.starts_with("/data/")
                 && !mount.target.starts_with(MODULEROOT)
-                && !mount.target.starts_with("/data/adb/kp-next")
-                && !mount.target.starts_with("/data/adb/magisk/kp-next")
             {
                 materialize_bind_file(&mount.target, &source);
             } else if let Some(parent) = Path::new(&mount.target).parent().and_then(|p| p.to_str())

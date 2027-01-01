@@ -11,12 +11,10 @@ use crate::mount::{clean_mounts, setup_preinit_dir};
 use crate::resetprop::get_prop;
 use crate::selinux::restorecon;
 use base::const_format::concatcp;
-use base::{BufReadExt, FsPathBuilder, ResultExt, Utf8CStrBuf, cstr, error, info, warn};
+use base::{BufReadExt, FsPathBuilder, ResultExt, Utf8CStrBuf, cstr, error, info};
 use bitflags::bitflags;
 use nix::fcntl::OFlag;
 use std::io::BufReader;
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
@@ -155,20 +153,12 @@ impl MagiskD {
         }
 
         // Load kernel modules before running any module scripts so that
-        // boot scripts and early services can use them. KernelPatch LKM is
-        // enabled by default unless explicitly turned off in the database.
-        // Materialize the integrated kpatch userspace binary before any
-        // KPatch hook or module script runs, so the KPatch-Next integration
-        // works out of the box without depending on the app having extracted
-        // its runtime first.
-        ensure_kpatch_bin();
-        let kpatch_enabled = self.get_db_setting(DbEntryKey::KpatchLkm) != 0;
-        crate::kmod::load_kernel_modules(kpatch_enabled);
+        // boot scripts and early services can use them.
+        crate::kmod::load_kernel_modules();
         // AVC log spoofing is part of the built-in hiding layer and is
         // enabled unless explicitly turned off in settings.
         let avc_spoof_enabled = self.get_db_setting(DbEntryKey::AvcSpoof) != 0;
         crate::kmod::apply_avc_spoof(avc_spoof_enabled);
-        run_kpatch_hook("post-fs-data.sh", true);
 
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(
@@ -192,10 +182,6 @@ impl MagiskD {
             exec_module_scripts(cstr!("service"), module_list);
         }
         crate::module::sanitize_exposed_mounts();
-        // KPM loading, rehook and package exclude list are applied by the
-        // ported KPatch-Next service hook. It waits for boot completion, so
-        // launch it detached instead of blocking late_start.
-        run_kpatch_hook("service.sh", false);
     }
 
     fn boot_complete(&self) {
@@ -250,92 +236,6 @@ impl MagiskD {
                 }
             }
             _ => {}
-        }
-    }
-}
-
-const KPATCH_RUNTIME_DIR: &str = "/data/adb/magisk/kp-next/runtime";
-const KPATCH_LEGACY_RUNTIME_DIR: &str = "/data/adb/kp-next/runtime";
-const KPATCH_MODULE_DIR: &str = "/data/adb/modules/KPatch-Next";
-
-// The integrated kpatch userspace binary (aarch64) shipped with the Magisk
-// app. Embedding it here makes the KPatch-Next integration self-contained:
-// boot hooks (`kpatch event`, KPM autoload, rehook, package exclude) work
-// even when the app has never extracted its bundled runtime.
-const KPATCH_BIN_BYTES: &[u8] =
-    include_bytes!("../../../app/apk/src/main/assets/kpatch/runtime/bin/kpatch");
-
-fn ensure_kpatch_bin() {
-    if !cfg!(target_arch = "aarch64") {
-        return;
-    }
-    let dir = std::path::Path::new(KPATCH_RUNTIME_DIR).join("bin");
-    if let Err(e) = fs::create_dir_all(&dir) {
-        warn!("kpatch: failed to create {}: {e}", dir.display());
-        return;
-    }
-    // Make sure the runtime helpers can find Magisk's own busybox.
-    let busybox = dir.join("busybox");
-    if !busybox.exists() {
-        let target = format!("{}/busybox", get_magisk_tmp().as_str());
-        let _ = std::os::unix::fs::symlink(target, &busybox);
-    }
-    let path = dir.join("kpatch");
-    let up_to_date = fs::metadata(&path)
-        .map(|m| m.len() == KPATCH_BIN_BYTES.len() as u64)
-        .unwrap_or(false);
-    if !up_to_date {
-        if let Err(e) = fs::write(&path, KPATCH_BIN_BYTES) {
-            warn!("kpatch: failed to write {}: {e}", path.display());
-            return;
-        }
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o755));
-        info!(
-            "kpatch: materialized integrated kpatch binary at {}",
-            path.display()
-        );
-    }
-}
-
-// If the standalone KPatch-Next Magisk module is installed and enabled, let
-// its own scripts drive boot behaviour to avoid loading KPMs twice. Otherwise
-// run the hooks from the runtime extracted by the Magisk app.
-fn run_kpatch_hook(script: &str, wait: bool) {
-    let module_dir = std::path::Path::new(KPATCH_MODULE_DIR);
-    if module_dir.is_dir() && !module_dir.join("disable").exists() {
-        return;
-    }
-    let path = [KPATCH_RUNTIME_DIR, KPATCH_LEGACY_RUNTIME_DIR]
-        .iter()
-        .map(|dir| format!("{dir}/{script}"))
-        .find(|p| std::path::Path::new(p).is_file());
-    let Some(path) = path else {
-        return;
-    };
-    info!("* Running KPatch hook: {script}");
-    if wait {
-        if let Err(e) = Command::new("/system/bin/sh")
-            .arg(&path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            warn!("* Failed to run KPatch hook {script}: {e}");
-        }
-    } else {
-        // Double-fork through a short-lived shell so the long-running hook is
-        // reparented to init and never leaves a zombie in magiskd.
-        let cmd = format!("(/system/bin/sh '{path}' </dev/null >/dev/null 2>&1 &)");
-        if let Err(e) = Command::new("/system/bin/sh")
-            .arg("-c")
-            .arg(cmd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            warn!("* Failed to spawn KPatch hook {script}: {e}");
         }
     }
 }

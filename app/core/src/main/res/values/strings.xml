@@ -245,20 +245,7 @@
     <string name="module_action_webui">WebUI</string>
     <string name="settings_experimental_title">Experimental features</string>
     <string name="settings_experimental_summary">Experimental switches such as AVC log spoof</string>
-    <string name="settings_avc_spoof_not_loaded">Built-in AVC spoofing activates automatically once KernelPatch LKM is loaded. The setting is saved for the next backend load.</string>
+    <string name="settings_avc_spoof_not_loaded">AVC spoofing activates once avc_spoof.ko is loaded. The setting is saved for the next boot.</string>
     <string name="settings_avc_spoof_failed">Failed to change AVC spoof setting</string>
-    <string name="settings_kpatch_lkm">KPatch-Next LKM</string>
-    <string name="settings_kpatch_lkm_summary">Load the built-in KernelPatch-Next kernel module at boot</string>
-    <string name="settings_kpatch_lkm_loaded">Loaded (version %1$s)</string>
-    <string name="settings_kpatch_lkm_loaded_unknown">Loaded</string>
-    <string name="settings_kpatch_lkm_not_loaded">Not loaded</string>
-    <string name="settings_kpatch_lkm_candidate">Module file: %1$s</string>
-    <string name="settings_kpatch_lkm_no_candidate">Built-in KernelPatch KMI modules are bundled and extracted to /data/adb/magisk/kp-next/kernel on demand</string>
-    <string name="settings_kpatch_lkm_kernel">Kernel: %1$s</string>
-    <string name="settings_kpatch_lkm_kpm">KPM modules: %1$d</string>
-    <string name="settings_kpatch_lkm_failed">Failed to change KPatch-Next setting</string>
-    <string name="settings_kpatch_gui">KPatch-Next GUI</string>
-    <string name="settings_kpatch_gui_summary">Patch/unpatch boot images, manage KPM modules, rehook and excluded apps</string>
-    <string name="settings_kpatch_gui_failed">Unable to prepare the KPatch-Next runtime. Root access is required.</string>
     <string name="webui_load_failed">WebUI failed to load</string>
 </resources>

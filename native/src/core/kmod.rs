@@ -8,6 +8,11 @@
 //! make use of them. Disabling or removing the Magisk module also stops
 //! its kernel modules from being loaded; in safe mode nothing is loaded.
 //!
+//! Additional kernel modules placed in `/data/adb/magisk/kernel/` or
+//! `/data/adb/magisk/` are loaded as well. Modules that are already present
+//! in `/proc/modules` are skipped, and `~` names are normalised the same way
+//! the kernel does (`-` becomes `_`).
+//!
 //! Loading order and parameters are controlled by an optional
 //! `modules.load` file using the same convention as Android's vendor_boot
 //! / vendor_dlkm images: one entry per line, `#` starts a comment, and the
@@ -32,19 +37,16 @@
 //! anonymous `memfd` file and passed to `finit_module` from memory, undefined
 //! symbols are bound against `/proc/kallsyms`, and the load ignores vermagic
 //! and modversions; modules built for a different major.minor are rejected.
+//! `/proc/kallsyms` is read once and cached for all module loads.
 //!
-//! # KernelPatch LKM support
+//! Command line:
 //!
-//! KernelPatch-Next (KPatch-Next-EXP) ships an experimental loadable kernel
-//! module backend (`kernelpatch.ko`) that provides the root-only supercall
-//! on syscall 45 plus the KPM runtime. The loader recognises it, picks the
-//! build matching the running kernel (KMI files are named like
-//! `android15-6.6_kernelpatch.ko`), and loads it before any other kernel
-//! module so that KPM/KPatch dependent services can use it right away.
-//! `kernelpatch.ko` is looked up in `/data/adb/magisk/kp-next`,
-//! `/data/adb/magisk`, `/data/adb/magisk/kernel`, the legacy `/data/adb/kp-next`
-//! directory and in the `kernel/` directory of every enabled module. The behaviour is
-//! persisted in the Magisk database (`kpatch_lkm` setting, default enabled).
+//! ```text
+//! magisk load FILE [PARAMS...]   load a module (name looked up in the
+//!                                search directories when FILE is not a path)
+//! magisk load --list             list loaded and available modules
+//! magisk load --unload MODULE    unload a loaded module
+//! ```
 //!
 //! The repository also ships a companion kernel module `avc_spoof.ko`
 //! (see `tools/avc_spoof`), which disguises SELinux AVC denial records
@@ -54,18 +56,20 @@
 //! magiskd can restore it on boot.
 
 use crate::consts::MODULEROOT;
-use base::{cstr, error, info, warn};
+use base::{error, info, warn};
 use std::ffi::CString;
 use std::fs::{self, File};
 use std::io::Error as IoError;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use base::libc;
 
 const MODULE_KO_DIR: &str = "kernel";
 const LOAD_LIST: &str = "modules.load";
 const DISABLE_FILE: &str = "disable";
+const PROC_MODULES: &str = "/proc/modules";
 
 struct KoEntry {
     name: String,
@@ -244,15 +248,19 @@ fn module_vermagic(buf: &[u8]) -> Option<String> {
     None
 }
 
+/// Cached contents of `/proc/kallsyms`. Reading it is expensive, so keep a
+/// single copy for every module load performed by this process.
+fn kallsyms_text() -> &'static str {
+    static KALLSYMS: OnceLock<String> = OnceLock::new();
+    KALLSYMS.get_or_init(|| fs::read_to_string("/proc/kallsyms").unwrap_or_default())
+}
+
 /// Resolve the given symbol names against `/proc/kallsyms`.
 fn kallsyms_addresses(
     names: &std::collections::HashSet<String>,
 ) -> std::collections::HashMap<String, u64> {
     let mut map = std::collections::HashMap::new();
-    let Ok(content) = fs::read_to_string("/proc/kallsyms") else {
-        return map;
-    };
-    for line in content.lines() {
+    for line in kallsyms_text().lines() {
         let mut fields = line.split_whitespace();
         let (Some(addr), Some(_kind), Some(name)) = (fields.next(), fields.next(), fields.next())
         else {
@@ -447,6 +455,41 @@ fn finit_module_mem(
     finit_fd_result(fd as libc::c_int, params, flags)
 }
 
+/// Running kernel release string (`uname -r`).
+fn kernel_release() -> String {
+    let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut uts) } == 0 {
+        let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        if !release.is_empty() {
+            return release;
+        }
+    }
+    if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
+        let release = release.trim();
+        if !release.is_empty() {
+            return release.to_string();
+        }
+    }
+    if let Some(release) = fs::read_to_string("/proc/version")
+        .ok()
+        .and_then(|version| version.split_whitespace().nth(2).map(str::to_string))
+    {
+        return release;
+    }
+    String::new()
+}
+
+/// Parse `major.minor` from a kernel release string (e.g. `6.6.118-WanAnH`).
+fn parse_kernel_mm(release: &str) -> Option<(u32, u32)> {
+    let base = release.split('-').next().unwrap_or(release);
+    let mut it = base.split('.');
+    let major = it.next()?.parse().ok()?;
+    let minor = it.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
 /// Load a module image from memory, retrying with the KernelSU / APatch
 /// force-load strategy when the kernel rejects the vermagic or signature.
 fn try_load_bytes(label: &str, bytes: &[u8], params: &str) -> Result<LoadOutcome, String> {
@@ -507,18 +550,109 @@ fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
     try_load_bytes(&path.display().to_string(), &bytes, params)
 }
 
+// ---------------------------------------------------------------------------
+// Module discovery
+// ---------------------------------------------------------------------------
+
+/// Kernel module name as it appears in `/proc/modules` (basename without
+/// `.ko`, dashes converted to underscores).
+fn module_name_from_file(name: &str) -> String {
+    let base = Path::new(name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(name);
+    let base = base.strip_suffix(".ko").unwrap_or(base);
+    base.replace('-', "_")
+}
+
+/// Modules currently loaded in the kernel: `(name, size)` from `/proc/modules`.
+fn proc_modules() -> Vec<(String, usize)> {
+    let Ok(content) = fs::read_to_string(PROC_MODULES) else {
+        return Vec::new();
+    };
+    content
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace();
+            let name = fields.next()?.to_string();
+            let size = fields.next()?.parse().unwrap_or(0);
+            Some((name, size))
+        })
+        .collect()
+}
+
+fn is_module_loaded(name: &str) -> bool {
+    let want = module_name_from_file(name);
+    proc_modules().iter().any(|(loaded, _)| *loaded == want)
+}
+
+/// `kernel/` directories of all enabled Magisk modules, sorted by module id.
+fn module_kernel_dirs() -> Vec<(std::path::PathBuf, String)> {
+    let root = Path::new(MODULEROOT);
+    let mut modules = Vec::new();
+    if let Ok(rd) = fs::read_dir(root) {
+        for entry in rd.flatten() {
+            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if name == ".core" {
+                continue;
+            }
+            let mdir = entry.path();
+            if mdir.join(DISABLE_FILE).exists() || mdir.join("remove").exists() {
+                continue;
+            }
+            let kdir = mdir.join(MODULE_KO_DIR);
+            if kdir.is_dir() && !kdir.join(DISABLE_FILE).exists() {
+                modules.push((kdir, name.to_string()));
+            }
+        }
+    }
+    modules.sort_by(|a, b| a.1.cmp(&b.1));
+    modules
+}
+
+/// Directories scanned during post-fs-data, in loading order.
+fn boot_load_dirs() -> Vec<(std::path::PathBuf, String)> {
+    let mut dirs = vec![
+        (
+            std::path::PathBuf::from("/data/adb/magisk/kernel"),
+            "magisk/kernel".to_string(),
+        ),
+        (
+            std::path::PathBuf::from("/data/adb/magisk"),
+            "magisk".to_string(),
+        ),
+    ];
+    for (dir, name) in module_kernel_dirs() {
+        dirs.push((dir, format!("{name}/{MODULE_KO_DIR}")));
+    }
+    dirs
+}
+
+/// All directories searched when resolving a module name on the command line.
+fn module_search_dirs() -> Vec<(std::path::PathBuf, String)> {
+    let mut dirs = boot_load_dirs();
+    let data = std::path::PathBuf::from("/data");
+    if data.is_dir() {
+        dirs.push((data, "data".to_string()));
+    }
+    dirs
+}
+
 fn load_entries(dir: &Path, entries: &[KoEntry], label: &str) {
     for entry in entries {
-        if is_kpatch_ko(&entry.name) {
-            info!(
-                "{label}: skipping {} (handled by the KernelPatch LKM loader)",
-                entry.name
-            );
-            continue;
-        }
         let path = dir.join(&entry.name);
         if !path.is_file() {
             error!("{label}: {} not found", entry.name);
+            continue;
+        }
+        if is_module_loaded(&entry.name) {
+            info!("{label}: kernel module {} already loaded", entry.name);
             continue;
         }
         match try_load(&path, &entry.params) {
@@ -562,771 +696,146 @@ fn load_dir(dir: &Path, label: &str) {
     load_entries(dir, &entries, label);
 }
 
-// ---------------------------------------------------------------------------
-// KernelPatch (KPatch-Next) LKM support
-// ---------------------------------------------------------------------------
-
-const KPATCH_DIR: &str = "/data/adb/magisk";
-const KPATCH_SUBDIR: &str = "/data/adb/magisk/kp-next";
-const KPATCH_LEGACY_DIR: &str = "/data/adb/kp-next";
-const KPATCH_DATA_ROOT: &str = "/data";
-const KPATCH_KO_HINT: &str = "using the built-in KernelPatch LKM variants; you may also place kernelpatch.ko or <kmi>_kernelpatch.ko in /data/, /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kp-next/kernel/ or an enabled module's kernel/ directory";
-
-// Built-in KernelPatch-Next LKM variants (release 0.13.16). The best match
-// for the running kernel is loaded straight from memory (memfd + finit_module)
-// so LKM mode works out of the box without shipping a separate Magisk module
-// and without extracting anything to /data.
-const EMBEDDED_KPATCH_KOS: &[(&str, &[u8])] = &[
-    (
-        "android12-5.10_kernelpatch.ko",
-        include_bytes!("kp_lkm/android12-5.10_kernelpatch.ko"),
-    ),
-    (
-        "android13-5.10_kernelpatch.ko",
-        include_bytes!("kp_lkm/android13-5.10_kernelpatch.ko"),
-    ),
-    (
-        "android13-5.15_kernelpatch.ko",
-        include_bytes!("kp_lkm/android13-5.15_kernelpatch.ko"),
-    ),
-    (
-        "android14-5.15_kernelpatch.ko",
-        include_bytes!("kp_lkm/android14-5.15_kernelpatch.ko"),
-    ),
-    (
-        "android14-6.1_kernelpatch.ko",
-        include_bytes!("kp_lkm/android14-6.1_kernelpatch.ko"),
-    ),
-    (
-        "android15-6.6_kernelpatch.ko",
-        include_bytes!("kp_lkm/android15-6.6_kernelpatch.ko"),
-    ),
-    (
-        "android16-6.12_kernelpatch.ko",
-        include_bytes!("kp_lkm/android16-6.12_kernelpatch.ko"),
-    ),
-    (
-        "android17-6.18_kernelpatch.ko",
-        include_bytes!("kp_lkm/android17-6.18_kernelpatch.ko"),
-    ),
-];
-
-const SUPER_SYSCALL_NR: libc::c_long = 45;
-const SUPERCALL_HELLO: libc::c_long = 0x1000;
-const SUPERCALL_HELLO_MAGIC: libc::c_long = 0x20262026;
-const SUPERCALL_KERNELPATCH_VER: libc::c_long = 0x1008;
-const SUPERCALL_KPM_LOAD: libc::c_long = 0x1020;
-const SUPERCALL_KPM_CONTROL: libc::c_long = 0x1022;
-const SUPERCALL_KPM_NUMS: libc::c_long = 0x1030;
-const SUPERCALL_KPM_INFO: libc::c_long = 0x1032;
-
-fn is_kpatch_ko(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.ends_with(".ko") && lower.contains("kernelpatch")
-}
-
-/// Issue a KernelPatch supercall. Only the arm64 LKM backend implements the
-/// syscall 45 channel; on other architectures none of these calls are made.
-fn kp_supercall(cmd: libc::c_long) -> Option<libc::c_long> {
-    if !cfg!(target_arch = "aarch64") {
-        return None;
-    }
-    let ret = unsafe { libc::syscall(SUPER_SYSCALL_NR, std::ptr::null::<u8>(), cmd) };
-    if ret < 0 {
-        None
-    } else {
-        Some(ret as libc::c_long)
-    }
-}
-
-/// Marker recording that the KernelPatch LKM we shipped has been loaded in
-/// the current boot. The supercall channel is only probed when this marker
-/// exists: blindly issuing syscall 45 may reach a foreign in-kernel
-/// KernelPatch handler (e.g. a pre-patched kernel) with undefined results.
-const KPATCH_LKM_MARKER: &str = "/data/adb/magisk/kp-next/.lkm_active";
-const KPATCH_LKM_ERROR_FILE: &str = "/data/adb/magisk/kp-next/.lkm_error";
-
-fn mark_kpatch_lkm_active() {
-    if let Some(parent) = Path::new(KPATCH_LKM_MARKER).parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let _ = fs::write(KPATCH_LKM_MARKER, b"1");
-    let _ = fs::remove_file(KPATCH_LKM_ERROR_FILE);
-}
-
-fn clear_kpatch_lkm_marker() {
-    let _ = fs::remove_file(KPATCH_LKM_MARKER);
-}
-
-fn record_kpatch_lkm_error(msg: &str) {
-    if let Some(parent) = Path::new(KPATCH_LKM_ERROR_FILE).parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let clipped: String = msg.chars().take(1000).collect();
-    let _ = fs::write(KPATCH_LKM_ERROR_FILE, clipped.as_bytes());
-}
-
-fn clear_kpatch_lkm_error() {
-    let _ = fs::remove_file(KPATCH_LKM_ERROR_FILE);
-}
-
-/// Last KernelPatch LKM auto-load failure from this boot, if any.
-pub fn kpatch_lkm_last_error() -> Option<String> {
-    let err = fs::read_to_string(KPATCH_LKM_ERROR_FILE).ok()?;
-    let err = err.trim();
-    if err.is_empty() {
-        None
-    } else {
-        Some(err.to_string())
-    }
-}
-
-/// Whether the KernelPatch LKM backend is loaded and its supercall works.
-pub fn kpatch_lkm_ready() -> bool {
-    if !cfg!(target_arch = "aarch64") {
-        return false;
-    }
-    if !Path::new(KPATCH_LKM_MARKER).exists() {
-        return false;
-    }
-    kp_supercall(SUPERCALL_HELLO) == Some(SUPERCALL_HELLO_MAGIC)
-}
-
-fn kpatch_lkm_version() -> Option<String> {
-    let ver = kp_supercall(SUPERCALL_KERNELPATCH_VER)? as u32;
-    Some(format!(
-        "{}.{}.{}",
-        (ver >> 16) & 0xff,
-        (ver >> 8) & 0xff,
-        ver & 0xff
-    ))
-}
-
-fn kpatch_lkm_kpm_count() -> Option<libc::c_long> {
-    kp_supercall(SUPERCALL_KPM_NUMS)
-}
-
-fn kernel_release() -> String {
-    let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
-    if unsafe { libc::uname(&mut uts) } == 0 {
-        let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
-        if !release.is_empty() {
-            return release;
-        }
-    }
-    if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
-        let release = release.trim();
-        if !release.is_empty() {
-            return release.to_string();
-        }
-    }
-    if let Some(release) = fs::read_to_string("/proc/version")
-        .ok()
-        .and_then(|version| version.split_whitespace().nth(2).map(str::to_string))
-    {
-        return release;
-    }
-    String::new()
-}
-
-fn parse_kernel_mm(release: &str) -> Option<(u32, u32)> {
-    let base = release.split('-').next().unwrap_or(release);
-    let mut it = base.split('.');
-    let major = it.next()?.parse().ok()?;
-    let minor = it.next()?.parse().ok()?;
-    Some((major, minor))
-}
-
-/// Whether a module image is built for the same kernel major.minor as the
-/// running kernel. Unknown versions return true so the kernel decides.
-fn module_mm_matches_running(bytes: &[u8], running_mm: &Option<(u32, u32)>) -> bool {
-    let Some(running) = running_mm else {
-        return true;
-    };
-    match module_vermagic(bytes)
-        .as_deref()
-        .and_then(parse_kernel_mm)
-    {
-        Some(module_mm) => module_mm == *running,
-        None => true,
-    }
-}
-
-fn parse_android_from_release(release: &str) -> Option<u32> {
-    let lower = release.to_ascii_lowercase();
-    let pos = lower.find("android")?;
-    let rest = &release[pos + "android".len()..];
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
-}
-
-fn android_version_label() -> Option<u32> {
-    if let Some(v) = parse_android_from_release(&kernel_release()) {
-        return Some(v);
-    }
-    // Fall back to the Android release string (e.g. "16" or "16.0").
-    let rel = crate::resetprop::get_prop(cstr!("ro.build.version.release"));
-    let ver = rel.split('.').next()?.trim().parse::<u32>().ok()?;
-    if (10..=30).contains(&ver) {
-        Some(ver)
-    } else {
-        None
-    }
-}
-
-fn parse_gki_generation(release: &str) -> Option<u32> {
-    let lower = release.to_ascii_lowercase();
-    let pos = lower.find("android")?;
-    let rest = &release[pos + "android".len()..];
-    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
-    let rest = rest.strip_prefix('-')?;
-    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        None
-    } else {
-        digits.parse().ok()
-    }
-}
-
-fn kmi_android_for_mm(major: u32, minor: u32) -> Option<u32> {
-    match (major, minor) {
-        (6, 1) => Some(14),
-        (6, 6) => Some(15),
-        (6, 12) => Some(16),
-        (6, 18) => Some(17),
-        _ => None,
-    }
-}
-
-/// Detect the GKI KMI name like `android15-6.6` from the running kernel.
-/// For 6.x kernels the KMI is determined by the kernel minor version rather
-/// than the OS release (e.g. OnePlus Android 17 devices can still run the
-/// android15-6.6 KMI).
-pub fn detect_kmi() -> Option<String> {
-    let release = kernel_release();
-    let (major, minor) = parse_kernel_mm(&release)?;
-    let android = parse_android_from_release(&release)
-        .or_else(|| kmi_android_for_mm(major, minor))
-        .or_else(android_version_label)?;
-    Some(format!("android{android}-{major}.{minor}"))
-}
-
-fn kpatch_name_score(
-    name: &str,
-    kmi: &Option<String>,
-    mm: &Option<(u32, u32)>,
-    android: &Option<u32>,
-) -> Option<u32> {
-    if !is_kpatch_ko(name) {
-        return None;
-    }
-    let lower = name.to_ascii_lowercase();
-    let mut score = 10u32;
-    if let Some(kmi) = kmi
-        && lower.contains(&kmi.to_ascii_lowercase())
-    {
-        score = score.max(100);
-    }
-    if let Some((major, minor)) = mm {
-        let mm_str = format!("{major}.{minor}");
-        if lower.contains(&mm_str) {
-            score = score.max(70);
-        }
-        if let Some(android) = android {
-            let a_str = format!("android{android}");
-            if lower.contains(&a_str) {
-                score = score.max(80);
-            }
-            if lower.contains(&format!("{a_str}-{mm_str}")) {
-                score = score.max(100);
-            }
-        }
-    }
-    if lower == "kernelpatch.ko" || lower == "kernelpatch-lkm.ko" {
-        score = score.max(60);
-    }
-    // Newer 6.18 kernels distinguish KMI generations (kg5/kg6).
-    if lower.contains("-kg")
-        && let Some(generation) = parse_gki_generation(&kernel_release())
-        && !lower.contains(&format!("-kg{generation}"))
-    {
-        score = score.saturating_sub(4);
-    }
-    Some(score)
-}
-
-fn kpatch_search_dirs() -> Vec<std::path::PathBuf> {
-    let mut dirs = Vec::new();
-    for base in [KPATCH_SUBDIR, KPATCH_DIR, KPATCH_LEGACY_DIR, KPATCH_DATA_ROOT] {
-        let dir = std::path::PathBuf::from(base);
-        if dir.is_dir() && !dirs.contains(&dir) {
-            dirs.push(dir.clone());
-        }
-        let kernel = dir.join(MODULE_KO_DIR);
-        if kernel.is_dir() && !dirs.contains(&kernel) {
-            dirs.push(kernel);
-        }
-    }
-
-    let root = Path::new(MODULEROOT);
-    let mut modules = Vec::new();
-    if let Ok(rd) = fs::read_dir(root) {
-        for entry in rd.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let file_name = entry.file_name();
-            let name = match file_name.to_str() {
-                Some(name) => name,
-                None => continue,
-            };
-            if name == ".core" {
-                continue;
-            }
-            let mdir = entry.path();
-            if mdir.join(DISABLE_FILE).exists() || mdir.join("remove").exists() {
-                continue;
-            }
-            modules.push(name.to_string());
-        }
-    }
-    modules.sort();
-    for name in modules {
-        let dir = root.join(&name).join(MODULE_KO_DIR);
-        if dir.is_dir() && !dir.join(DISABLE_FILE).exists() {
-            dirs.push(dir);
-        }
-    }
-    dirs
-}
-
-enum KpatchCandidate {
-    File {
-        score: u32,
-        path: std::path::PathBuf,
-    },
-    Embedded {
-        score: u32,
-        name: &'static str,
-        bytes: &'static [u8],
-    },
-}
-
-impl KpatchCandidate {
-    fn score(&self) -> u32 {
-        match self {
-            KpatchCandidate::File { score, .. } | KpatchCandidate::Embedded { score, .. } => *score,
-        }
-    }
-
-    fn order(&self) -> u8 {
-        match self {
-            KpatchCandidate::File { .. } => 0,
-            KpatchCandidate::Embedded { .. } => 1,
-        }
-    }
-}
-
-fn kpatch_candidates() -> Vec<KpatchCandidate> {
-    let release = kernel_release();
-    let mm = parse_kernel_mm(&release);
-    let kmi = detect_kmi();
-    let android = android_version_label();
-    let mut candidates = Vec::new();
-    let mut names = std::collections::BTreeSet::new();
-    for dir in kpatch_search_dirs() {
-        let rd = match fs::read_dir(&dir) {
-            Ok(rd) => rd,
-            Err(_) => continue,
-        };
-        for entry in rd.flatten() {
-            if !entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
-                continue;
-            }
-            let file_name = entry.file_name();
-            let name = match file_name.to_str() {
-                Some(name) => name,
-                None => continue,
-            };
-            let Some(score) = kpatch_name_score(name, &kmi, &mm, &android) else {
-                continue;
-            };
-            if !names.insert(name.to_string()) {
-                continue;
-            }
-            // Only consider modules built for the same kernel major.minor as
-            // the running kernel; force-loading a different KMI (e.g. a 6.12
-            // module on 6.6) can never succeed and would only mask the real
-            // error of the matching candidate.
-            if let Ok(bytes) = fs::read(entry.path())
-                && !module_mm_matches_running(&bytes, &mm)
-            {
-                continue;
-            }
-            candidates.push(KpatchCandidate::File {
-                score,
-                path: entry.path(),
-            });
-        }
-    }
-    for &(name, bytes) in EMBEDDED_KPATCH_KOS {
-        if names.contains(name) {
-            continue;
-        }
-        let Some(score) = kpatch_name_score(name, &kmi, &mm, &android) else {
-            continue;
-        };
-        if !module_mm_matches_running(bytes, &mm) {
-            continue;
-        }
-        candidates.push(KpatchCandidate::Embedded { score, name, bytes });
-    }
-    candidates.sort_by(|a, b| {
-        b.score()
-            .cmp(&a.score())
-            .then_with(|| a.order().cmp(&b.order()))
-    });
-    candidates
-}
-
-fn try_load_kpatch_candidates(
-    mut on_try: impl FnMut(&Path),
-    mut on_fail: impl FnMut(&Path, &str),
-) -> Result<std::path::PathBuf, String> {
-    let candidates = kpatch_candidates();
-    if candidates.is_empty() {
-        return Err(format!("no KernelPatch LKM candidate found; {KPATCH_KO_HINT}"));
-    }
-    let mut errors: Vec<String> = Vec::new();
-    for candidate in candidates {
-        let label = match &candidate {
-            KpatchCandidate::File { path, .. } => path.display().to_string(),
-            KpatchCandidate::Embedded { name, .. } => format!("built-in {name}"),
-        };
-        on_try(Path::new(&label));
-        let result = match &candidate {
-            KpatchCandidate::File { path, .. } => try_load(path, ""),
-            KpatchCandidate::Embedded { name, bytes, .. } => {
-                // Load embedded images straight from memory (memfd), no file
-                // has to be written to /data first.
-                try_load_bytes(&format!("built-in {name}"), bytes, "")
-            }
-        };
-        match result {
-            Ok(LoadOutcome::Loaded) | Ok(LoadOutcome::AlreadyLoaded) => {
-                mark_kpatch_lkm_active();
-                if kpatch_lkm_ready() {
-                    return Ok(std::path::PathBuf::from(label));
-                }
-                let _ = fs::remove_file(KPATCH_LKM_MARKER);
-                return Err(format!(
-                    "{label} was loaded but supercall 45 is not responding"
-                ));
-            }
-            Err(e) => {
-                on_fail(Path::new(&label), &e);
-                errors.push(format!("{label}: {e}"));
-            }
-        }
-    }
-    if errors.is_empty() {
-        Err(format!("no usable KernelPatch LKM candidate; {KPATCH_KO_HINT}"))
-    } else {
-        Err(format!(
-            "failed to load KernelPatch LKM ({})",
-            errors.join(" | ")
-        ))
-    }
-}
-
-fn kpatch_info_line() -> String {
-    let release = kernel_release();
-    let kmi = detect_kmi().unwrap_or_else(|| "unknown".to_string());
-    format!("kernel: {} (kmi: {})", release, kmi)
-}
-
-/// Load KernelPatch LKM during post-fs-data before any other kernel module.
-fn load_kpatch_lkm(enabled: bool) {
-    // Modules never survive a reboot, so drop the previous boot's marker.
-    clear_kpatch_lkm_marker();
-    clear_kpatch_lkm_error();
-    if !enabled {
-        info!("kpatch: disabled by setting, skipping KernelPatch LKM");
-        return;
-    }
-    if !cfg!(target_arch = "aarch64") {
-        return;
-    }
-    if kpatch_lkm_ready() {
-        info!("kpatch: KernelPatch LKM already active");
-        return;
-    }
-    match try_load_kpatch_candidates(
-        |path| info!("kpatch: trying KernelPatch LKM {}", path.display()),
-        |path, err| warn!("kpatch: failed to load {}: {err}", path.display()),
-    ) {
-        Ok(path) => {
-            let ver = kpatch_lkm_version().unwrap_or_else(|| "unknown".to_string());
-            info!(
-                "kpatch: KernelPatch LKM active from {} (version {ver})",
-                path.display()
-            );
-        }
-        Err(e) => {
-            record_kpatch_lkm_error(&e);
-            error!("kpatch: {e}");
-        }
-    }
-}
-
-/// Status lines used by `magisk --kp-lkm status` and future UI switches.
-pub fn kpatch_lkm_status_lines() -> Vec<String> {
-    let mut lines = Vec::new();
-    if kpatch_lkm_ready() {
-        let ver = kpatch_lkm_version().unwrap_or_else(|| "unknown".to_string());
-        lines.push(format!("module: loaded (version {ver})"));
-        if let Some(count) = kpatch_lkm_kpm_count() {
-            lines.push(format!("kpm: {count}"));
-        }
-    } else {
-        lines.push("module: not loaded".to_string());
-        if let Some(err) = kpatch_lkm_last_error() {
-            lines.push(format!("error: {err}"));
-        }
-    }
-    lines.push(kpatch_info_line());
-    let candidate = kpatch_candidates().into_iter().next().map(|c| match c {
-        KpatchCandidate::File { path, .. } => path.display().to_string(),
-        KpatchCandidate::Embedded { name, .. } => format!("built-in {name}"),
-    });
-    match candidate {
-        Some(p) => lines.push(format!("candidate: {p}")),
-        None => lines.push(format!("candidate: none ({KPATCH_KO_HINT})")),
-    }
-    lines.push(
-        "loader: memfd force-load (same kernel major.minor, kallsyms symbol binding)".to_string(),
-    );
-    lines
-}
-
-/// Manually load the best matching KernelPatch LKM (`magisk --kp-lkm load`).
-pub fn load_kpatch_lkm_manual() -> i32 {
-    if !cfg!(target_arch = "aarch64") {
-        eprintln!("kpatch: only arm64 is supported");
-        return 1;
-    }
-    if kpatch_lkm_ready() {
-        let ver = kpatch_lkm_version().unwrap_or_else(|| "unknown".to_string());
-        println!("kpatch: already loaded (version {ver})");
-        return 0;
-    }
-    match try_load_kpatch_candidates(
-        |path| println!("kpatch: trying {}", path.display()),
-        |path, err| eprintln!("kpatch: failed to load {}: {err}", path.display()),
-    ) {
-        Ok(path) => {
-            clear_kpatch_lkm_error();
-            println!("kpatch: loaded {}", path.display());
-            if let Some(ver) = kpatch_lkm_version() {
-                println!("kpatch: active (version {ver})");
-            }
-            0
-        }
-        Err(e) => {
-            record_kpatch_lkm_error(&e);
-            eprintln!("kpatch: {e}");
-            1
-        }
-    }
-}
-
 /// Load kernel modules shipped in Magisk-internal directories and in the
 /// `kernel/` directory of enabled modules.
-pub fn load_kernel_modules(kpatch_enabled: bool) {
-    // KernelPatch first: KPM modules and module scripts may depend on it.
-    load_kpatch_lkm(kpatch_enabled);
-
-    // Auto-load extra .ko files placed in Magisk-managed locations
-    // (kernelpatch*.ko entries are skipped here and handled above).
-    for (dir, label) in [
-        ("/data/adb/magisk/kp-next/kernel", "magisk/kp-next/kernel"),
-        ("/data/adb/magisk/kp-next", "magisk/kp-next"),
-        ("/data/adb/magisk/kernel", "magisk/kernel"),
-        ("/data/adb/magisk", "magisk"),
-    ] {
-        let path = Path::new(dir);
-        if path.is_dir() {
-            load_dir(path, label);
-        }
-    }
-
-    let root = Path::new(MODULEROOT);
-    let mut modules = Vec::new();
-    if let Ok(rd) = fs::read_dir(root) {
-        for entry in rd.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let file_name = entry.file_name();
-            let name = match file_name.to_str() {
-                Some(name) => name,
-                None => continue,
-            };
-            if name == ".core" {
-                continue;
-            }
-            let mdir = entry.path();
-            if mdir.join(DISABLE_FILE).exists() || mdir.join("remove").exists() {
-                continue;
-            }
-            modules.push(name.to_string());
-        }
-    }
-    modules.sort();
-    for name in modules {
-        let dir = root.join(&name).join(MODULE_KO_DIR);
+pub fn load_kernel_modules() {
+    for (dir, label) in boot_load_dirs() {
         if dir.is_dir() {
-            load_dir(&dir, &format!("{name}/{MODULE_KO_DIR}"));
+            load_dir(&dir, &label);
         }
     }
 }
 
-enum LoadTarget {
-    /// A regular file somewhere on the filesystem.
-    File(std::path::PathBuf),
-    /// A KernelPatch LKM variant embedded in the magisk binary; loaded
-    /// directly from memory (memfd + finit_module), nothing is written to
-    /// /data first.
-    Embedded(&'static str, &'static [u8]),
-}
+// ---------------------------------------------------------------------------
+// Command line helpers
+// ---------------------------------------------------------------------------
 
-/// Pick the built-in KernelPatch LKM variant that best matches the running
-/// kernel: prefer one whose vermagic matches the running kernel major.minor,
-/// and prefer the variant whose KMI name appears in the user's request.
-fn embedded_for_running_kernel(request: &str) -> Option<LoadTarget> {
-    let current_mm = parse_kernel_mm(&kernel_release());
-    let lower = request.to_ascii_lowercase();
-    let mut best: Option<(&'static str, &'static [u8], i32)> = None;
-    for (name, bytes) in EMBEDDED_KPATCH_KOS {
-        let mm = module_vermagic(bytes).as_deref().and_then(parse_kernel_mm);
-        let mut score = match (mm, current_mm) {
-            (Some(a), Some(b)) if a == b => 1,
-            _ => continue,
-        };
-        let kmi = name.split('_').next().unwrap_or("").to_ascii_lowercase();
-        if !kmi.is_empty() && lower.contains(&kmi) {
-            score += 1;
-        }
-        if best.map_or(true, |(_, _, s)| score > s) {
-            best = Some((name, bytes, score));
-        }
-    }
-    best.map(|(n, b, _)| LoadTarget::Embedded(n, b))
-}
-
-/// Resolve an argument for `magisk load`. Accepts an existing file, a bare
-/// file name found in the known KernelPatch search directories, or — even if
-/// the file was never there — one of the LKM variants embedded in Magisk.
-fn resolve_load_target(path: &str) -> Option<LoadTarget> {
+fn resolve_load_path(path: &str) -> Option<std::path::PathBuf> {
     let requested = Path::new(path);
     if requested.is_file() {
-        return Some(LoadTarget::File(requested.to_path_buf()));
+        return Some(requested.to_path_buf());
     }
     let base = requested.file_name()?.to_str()?;
-    if let Some((name, bytes)) = EMBEDDED_KPATCH_KOS.iter().find(|(n, _)| *n == base) {
-        return Some(LoadTarget::Embedded(name, bytes));
+    let mut candidates = vec![base.to_string()];
+    if !base.ends_with(".ko") {
+        candidates.push(format!("{base}.ko"));
     }
-    for dir in kpatch_search_dirs() {
-        let candidate = dir.join(base);
-        if candidate.is_file() {
-            return Some(LoadTarget::File(candidate));
+    for candidate in candidates {
+        for (dir, _) in module_search_dirs() {
+            let p = dir.join(&candidate);
+            if p.is_file() {
+                return Some(p);
+            }
         }
-    }
-    if is_kpatch_ko(base) {
-        return embedded_for_running_kernel(path);
     }
     None
 }
 
-/// Manually load a single kernel module, used by `magisk load FILE`.
-pub fn load_ko_manual(path: &str, params: &str) -> i32 {
-    let Some(target) = resolve_load_target(path) else {
-        eprintln!("{path}: No such file or directory (os error 2)");
-        let base = Path::new(path)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or(path);
-        if is_kpatch_ko(base) {
-            let hint = EMBEDDED_KPATCH_KOS
-                .iter()
-                .map(|(name, _)| *name)
-                .collect::<Vec<_>>()
-                .join(", ");
-            eprintln!(
-                "kpatch: {} (built-ins: {hint})",
-                kpatch_info_line()
-            );
-            eprintln!(
-                "kpatch: no matching file, and no built-in matches the running kernel major.minor"
-            );
-            eprintln!("kpatch: run `magisk --kp-lkm load` to load the best match automatically");
+/// Print loaded modules and every kernel module available to the loader.
+pub fn list_ko_cli() -> i32 {
+    let loaded = proc_modules();
+    println!("loaded ({}):", loaded.len());
+    for (name, size) in &loaded {
+        println!("  {name} ({size})");
+    }
+    println!("available:");
+    let mut any = false;
+    for (dir, _) in module_search_dirs() {
+        if !dir.is_dir() {
+            continue;
         }
+        let mut names: Vec<String> = scan_ko_files(&dir).into_iter().map(|e| e.name).collect();
+        names.sort();
+        for name in names {
+            let suffix = if is_module_loaded(&name) {
+                " [loaded]"
+            } else {
+                ""
+            };
+            println!("  {}{suffix}", dir.join(&name).display());
+            any = true;
+        }
+    }
+    if !any {
+        println!("  (none)");
+    }
+    0
+}
+
+/// Load a single kernel module, used by `magisk load FILE [PARAMS...]`.
+pub fn load_ko_manual(path: &str, params: &str) -> i32 {
+    if path == "--list" || path == "-l" {
+        return list_ko_cli();
+    }
+    if let Some(name) = path.strip_prefix("--unload=") {
+        return unload_ko_manual(name);
+    }
+    if path == "--unload" || path == "-u" {
+        return match params.split_whitespace().next() {
+            Some(name) => unload_ko_manual(name),
+            None => {
+                eprintln!("Usage: magisk load --unload MODULE");
+                1
+            }
+        };
+    }
+    let Some(file) = resolve_load_path(path) else {
+        eprintln!("{path}: No such file or directory (os error 2)");
+        let dirs = module_search_dirs()
+            .iter()
+            .map(|(d, _)| d.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        eprintln!("load: kernel module not found; searched directories: {dirs}");
         return 1;
     };
-    let display = match &target {
-        LoadTarget::File(p) => p.display().to_string(),
-        LoadTarget::Embedded(name, _) => format!("built-in {name}"),
-    };
-    let is_kpatch = is_kpatch_ko(&display);
-    let result = match &target {
-        LoadTarget::File(p) => try_load(p, params),
-        LoadTarget::Embedded(name, bytes) => {
-            println!("kpatch: loading built-in {name} from memory");
-            try_load_bytes(&display, bytes, params)
+    let display = file.display().to_string();
+    match try_load(&file, params) {
+        Ok(LoadOutcome::Loaded) => {
+            println!("{display}: loaded");
+            0
         }
-    };
-    match result {
-        Ok(outcome @ (LoadOutcome::Loaded | LoadOutcome::AlreadyLoaded)) => {
-            if is_kpatch {
-                mark_kpatch_lkm_active();
-                if !kpatch_lkm_ready() {
-                    let _ = fs::remove_file(KPATCH_LKM_MARKER);
-                    let msg = format!(
-                        "{} was loaded but supercall 45 is not responding",
-                        display
-                    );
-                    record_kpatch_lkm_error(&msg);
-                    eprintln!("{msg}");
-                    return 1;
-                }
-            }
-            match outcome {
-                LoadOutcome::Loaded => {
-                    println!("{display}: loaded");
-                }
-                _ => {
-                    println!("{display}: already loaded");
-                }
-            }
+        Ok(LoadOutcome::AlreadyLoaded) => {
+            println!("{display}: already loaded");
             0
         }
         Err(e) => {
-            if is_kpatch {
-                record_kpatch_lkm_error(&format!("{display}: {e}"));
-            }
             eprintln!("{display}: {e}");
             1
         }
     }
 }
 
+/// Unload a loaded kernel module by name (`magisk load --unload MODULE`).
+pub fn unload_ko_manual(name: &str) -> i32 {
+    let modname = module_name_from_file(name);
+    let Ok(cname) = CString::new(modname.clone()) else {
+        eprintln!("invalid module name");
+        return 1;
+    };
+    let ret = unsafe {
+        libc::syscall(
+            libc::SYS_delete_module,
+            cname.as_ptr(),
+            libc::O_NONBLOCK,
+        )
+    };
+    if ret == 0 {
+        println!("{modname}: unloaded");
+        0
+    } else {
+        let err = IoError::last_os_error();
+        eprintln!("{modname}: {err}");
+        1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AVC spoof (standalone avc_spoof.ko)
+// ---------------------------------------------------------------------------
+
 const AVC_SPOOF_PARAM: &str = "/sys/module/avc_spoof/parameters/enabled";
 const AVC_SPOOF_KO: &str = "avc_spoof.ko";
-const AVC_SPOOF_KPM_NAME: &str = "avc-spoof";
-const AVC_SPOOF_KPM_PATH: &str = "/data/adb/magisk/kp-next/avc_spoof.kpm";
-const AVC_SPOOF_KPM_BYTES: &[u8] = include_bytes!("../../../tools/avc_spoof/avc_spoof.kpm");
 
 fn avc_spoof_param_loaded() -> bool {
     Path::new(AVC_SPOOF_PARAM).exists()
@@ -1345,152 +854,17 @@ fn parse_avc_spoof_param(content: &str) -> Option<bool> {
     }
 }
 
-fn kpatch_kpm_info(name: &str) -> Option<String> {
-    if !kpatch_lkm_ready() {
-        return None;
-    }
-    let cname = CString::new(name).ok()?;
-    let mut buf = [0u8; 1024];
-    let ret = unsafe {
-        libc::syscall(
-            SUPER_SYSCALL_NR,
-            std::ptr::null::<u8>(),
-            SUPERCALL_KPM_INFO,
-            cname.as_ptr(),
-            buf.as_mut_ptr(),
-            buf.len(),
-        )
-    };
-    if ret <= 0 {
-        return None;
-    }
-    Some(String::from_utf8_lossy(&buf).trim_end_matches('\0').to_string())
-}
-
-fn avc_spoof_kpm_loaded() -> bool {
-    kpatch_kpm_info(AVC_SPOOF_KPM_NAME).is_some()
-}
-
-fn kpatch_kpm_control(name: &str, args: &str) -> Result<String, String> {
-    if !kpatch_lkm_ready() {
-        return Err("KernelPatch LKM is not loaded".to_string());
-    }
-    let cname = CString::new(name).map_err(|_| "invalid KPM name".to_string())?;
-    let cargs = CString::new(args).map_err(|_| "invalid KPM args".to_string())?;
-    let mut out = [0u8; 256];
-    let ret = unsafe {
-        libc::syscall(
-            SUPER_SYSCALL_NR,
-            std::ptr::null::<u8>(),
-            SUPERCALL_KPM_CONTROL,
-            cname.as_ptr(),
-            cargs.as_ptr(),
-            out.as_mut_ptr(),
-            out.len(),
-        )
-    };
-    if ret < 0 {
-        return Err(format!("KPM control failed: {}", -ret));
-    }
-    Ok(String::from_utf8_lossy(&out)
-        .trim_end_matches('\0')
-        .to_string())
-}
-
-fn ensure_avc_spoof_kpm_file() -> Result<(), String> {
-    // Drop the legacy obvious file left by older builds.
-    let _ = fs::remove_file("/data/adb/magisk/avc_spoof.kpm");
-    let path = Path::new(AVC_SPOOF_KPM_PATH);
-    let up_to_date = fs::metadata(path)
-        .map(|m| m.len() == AVC_SPOOF_KPM_BYTES.len() as u64)
-        .unwrap_or(false);
-    if !up_to_date {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).ok();
-        }
-        fs::write(path, AVC_SPOOF_KPM_BYTES)
-            .map_err(|e| format!("failed to write {AVC_SPOOF_KPM_PATH}: {e}"))?;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
-    }
-    Ok(())
-}
-
-fn control_avc_spoof_kpm(enable: bool) -> Result<(), String> {
-    if !kpatch_lkm_ready() {
-        return Err("KernelPatch LKM is not loaded".to_string());
-    }
-    ensure_avc_spoof_kpm_file()?;
-    if !avc_spoof_kpm_loaded() {
-        let cpath = CString::new(AVC_SPOOF_KPM_PATH).map_err(|_| "invalid path".to_string())?;
-        let ret = unsafe {
-            libc::syscall(
-                SUPER_SYSCALL_NR,
-                std::ptr::null::<u8>(),
-                SUPERCALL_KPM_LOAD,
-                cpath.as_ptr(),
-                std::ptr::null::<u8>(),
-                std::ptr::null::<u8>(),
-            )
-        };
-        if ret < 0 && !avc_spoof_kpm_loaded() {
-            return Err(format!("failed to load {AVC_SPOOF_KPM_PATH}: {}", -ret));
-        }
-    }
-    let arg = if enable { "1" } else { "0" };
-    kpatch_kpm_control(AVC_SPOOF_KPM_NAME, arg)?;
-    Ok(())
-}
-
-fn avc_spoof_kpm_status() -> Option<bool> {
-    if !avc_spoof_kpm_loaded() {
-        return None;
-    }
-    let out = kpatch_kpm_control(AVC_SPOOF_KPM_NAME, "").ok()?;
-    if out.starts_with("disabled") {
-        Some(false)
-    } else if out.starts_with("enabled") {
-        Some(true)
-    } else {
-        None
-    }
-}
-
-/// Query whether the AVC spoof is loaded and enabled.
-/// Supports both the standalone `avc_spoof.ko` module and the
-/// KernelPatch-Next KPM backend. Returns `None` when neither is loaded.
+/// Query whether the AVC spoof module is loaded and enabled.
+/// Returns `None` when the module is not loaded.
 pub fn avc_spoof_status() -> Option<bool> {
-    if let Ok(content) = fs::read_to_string(AVC_SPOOF_PARAM) {
-        return parse_avc_spoof_param(&content);
-    }
-    avc_spoof_kpm_status()
+    fs::read_to_string(AVC_SPOOF_PARAM)
+        .ok()
+        .and_then(|content| parse_avc_spoof_param(&content))
 }
 
 fn find_avc_spoof_ko() -> Option<std::path::PathBuf> {
-    let root = Path::new(MODULEROOT);
-    let mut modules = Vec::new();
-    if let Ok(rd) = fs::read_dir(root) {
-        for entry in rd.flatten() {
-            if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
-                continue;
-            }
-            let file_name = entry.file_name();
-            let name = match file_name.to_str() {
-                Some(name) => name,
-                None => continue,
-            };
-            if name == ".core" {
-                continue;
-            }
-            let mdir = entry.path();
-            if mdir.join(DISABLE_FILE).exists() || mdir.join("remove").exists() {
-                continue;
-            }
-            modules.push(name.to_string());
-        }
-    }
-    modules.sort();
-    for name in modules {
-        let ko = root.join(&name).join(MODULE_KO_DIR).join(AVC_SPOOF_KO);
+    for (dir, _) in module_search_dirs() {
+        let ko = dir.join(AVC_SPOOF_KO);
         if ko.is_file() {
             return Some(ko);
         }
@@ -1498,15 +872,12 @@ fn find_avc_spoof_ko() -> Option<std::path::PathBuf> {
     None
 }
 
-/// Enable or disable AVC log spoofing. When enabling and no backend is loaded
-/// yet, tries `avc_spoof.ko` from an enabled module first, then falls back to
-/// the bundled KPM loaded through KernelPatch-Next.
+/// Enable or disable AVC log spoofing. When enabling and `avc_spoof.ko` is
+/// not loaded yet, it is loaded from the search directories with
+/// `enabled=1`.
 pub fn set_avc_spoof(enable: bool) -> Result<(), String> {
     if avc_spoof_param_loaded() {
         return write_avc_spoof_param(enable);
-    }
-    if avc_spoof_kpm_loaded() {
-        return control_avc_spoof_kpm(enable);
     }
     if !enable {
         // Not loaded means nothing is spoofed already.
@@ -1528,13 +899,8 @@ pub fn set_avc_spoof(enable: bool) -> Result<(), String> {
             Err(e) => warn!("avc_spoof: failed to load {}: {e}", ko.display()),
         }
     }
-    if kpatch_lkm_ready() {
-        control_avc_spoof_kpm(true)?;
-        info!("avc_spoof: enabled through KernelPatch-Next KPM");
-        return Ok(());
-    }
     Err(format!(
-        "{AVC_SPOOF_KO} is not loaded and no enabled module provides it; alternatively load KernelPatch-Next so the bundled avc_spoof.kpm can be used"
+        "{AVC_SPOOF_KO} is not loaded; place it in an enabled module's kernel/ directory or /data/adb/magisk"
     ))
 }
 
@@ -1547,19 +913,9 @@ pub fn apply_avc_spoof(enable: bool) {
         }
         return;
     }
-    if avc_spoof_kpm_loaded() || (enable && kpatch_lkm_ready()) {
-        match control_avc_spoof_kpm(enable) {
-            Ok(()) => info!(
-                "avc_spoof: {} (kpatch kpm)",
-                if enable { "enabled" } else { "disabled" }
-            ),
-            Err(e) => error!("avc_spoof: {e}"),
-        }
-        return;
-    }
     if enable {
         warn!(
-            "avc_spoof: enabled in settings but neither {AVC_SPOOF_KO} nor KernelPatch-Next is available"
+            "avc_spoof: enabled in settings but {AVC_SPOOF_KO} is not loaded"
         );
     }
 }
@@ -1567,7 +923,7 @@ pub fn apply_avc_spoof(enable: bool) {
 /// Entry point for the `load` applet (`magisk load FILE [PARAMS...]`).
 pub fn load_ko_applet_main(argc: i32, argv: *mut *mut libc::c_char) -> i32 {
     if argc < 2 || argv.is_null() {
-        eprintln!("Usage: load FILE [PARAMS...]");
+        eprintln!("Usage: load FILE [PARAMS...] | --list | --unload MODULE");
         return 1;
     }
     let read_arg = |idx: i32| -> Option<String> {
@@ -1580,8 +936,8 @@ pub fn load_ko_applet_main(argc: i32, argv: *mut *mut libc::c_char) -> i32 {
             }
         }
     };
-    let Some(path) = read_arg(1) else {
-        eprintln!("Usage: load FILE [PARAMS...]");
+    let Some(first) = read_arg(1) else {
+        eprintln!("Usage: load FILE [PARAMS...] | --list | --unload MODULE");
         return 1;
     };
     let mut params = Vec::new();
@@ -1590,5 +946,5 @@ pub fn load_ko_applet_main(argc: i32, argv: *mut *mut libc::c_char) -> i32 {
             params.push(arg);
         }
     }
-    load_ko_manual(&path, &params.join(" "))
+    load_ko_manual(&first, &params.join(" "))
 }
