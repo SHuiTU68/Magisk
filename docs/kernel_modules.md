@@ -122,6 +122,15 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 `kernelpatch.ko` 必须由用户自行按设备内核 / KMI 编译（或取用 KPatch-Next-EXP 对应 KMI 的 Release
 产物），并满足内核模块签名与 `CONFIG_MODULES` 要求；LKM 目前仅支持 arm64。
 
+内置 LKM 是针对各 KMI 的某个 LTS 版本构建的（例如 `android15-6.6_kernelpatch.ko` 的 vermagic 为
+`6.6.127-...`），而设备内核可能是同一 KMI 的其他小版本（如 `6.6.118-WanAnH-...`）。因此加载器在
+首次 `finit_module(..., flags=0)` 返回 `ENOEXEC` / `EKEYREJECTED` 时，会自动带
+`MODULE_INIT_IGNORE_VERMAGIC | MODULE_INIT_IGNORE_MODVERSIONS` 重试，跳过 vermagic 与符号 CRC 校验。
+若内核开启了强制模块签名（`CONFIG_MODULE_SIG_FORCE`），仍然无法加载未签名模块。
+
+加载失败原因会记录到 `/data/adb/magisk/kp-next/.lkm_error`，并在 `magisk --kp-lkm status`
+的 `error:` 行与 App 实验性功能页面中显示。
+
 ### 开关与命令行
 
 设置保存在 Magisk 数据库的 `kpatch_lkm` 键中，默认开启（`-1` / `1`），设为 `0` 后开机不再自动加载：
@@ -143,6 +152,10 @@ kernel: 6.6.30-android15-8-g... (kmi: android15-6.6)
 candidate: /data/adb/modules/KPatch-Next/kernel/android15-6.6_kernelpatch.ko
 boot setting: enabled (default)
 ```
+
+未加载时会额外输出 `error: ...` 说明最近一次失败原因。`magisk load FILE`（与 `magisk --kp-lkm load`）
+在 `FILE` 不存在时会按文件名在 `/data/adb/magisk/kp-next/kernel`、`/data/adb/magisk`、`/data` 等搜索目录
+和内嵌 LKM 中查找，`/data/android15-6.6_kernelpatch.ko` 这类旧路径也能直接命中内置版本。
 
 ### 模块脚本衔接
 

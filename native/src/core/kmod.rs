@@ -139,22 +139,36 @@ fn scan_ko_files(dir: &Path) -> Vec<KoEntry> {
     names.into_iter().map(|name| KoEntry::new(&name, "")).collect()
 }
 
-fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
-    let file = File::open(path).map_err(|e| format!("open failed: {e}"))?;
-    let params = CString::new(params).map_err(|_| "invalid module parameters".to_string())?;
+/// `finit_module` flags understood by the kernel module loader. They let a
+/// GKI kernel module built for a different minor release (e.g. a DDK-built
+/// `kernelpatch.ko` with vermagic `6.6.127-...`) load on `6.6.118-...`.
+const MODULE_INIT_IGNORE_MODVERSIONS: libc::c_ulong = 1;
+const MODULE_INIT_IGNORE_VERMAGIC: libc::c_ulong = 2;
+const MODULE_INIT_FORCE_FLAGS: libc::c_ulong =
+    MODULE_INIT_IGNORE_MODVERSIONS | MODULE_INIT_IGNORE_VERMAGIC;
+
+fn finit_module_call(
+    path: &Path,
+    params: &str,
+    flags: libc::c_ulong,
+) -> Result<LoadOutcome, (Option<i32>, String)> {
+    let file = File::open(path).map_err(|e| (e.raw_os_error(), format!("open failed: {e}")))?;
+    let params = CString::new(params)
+        .map_err(|_| (None, "invalid module parameters".to_string()))?;
     let ret = unsafe {
         libc::syscall(
             libc::SYS_finit_module,
             file.as_raw_fd(),
             params.as_ptr(),
-            0,
+            flags,
         )
     };
     if ret == 0 {
         return Ok(LoadOutcome::Loaded);
     }
     let err = IoError::last_os_error();
-    match err.raw_os_error() {
+    let code = err.raw_os_error();
+    match code {
         Some(libc::EEXIST) => Ok(LoadOutcome::AlreadyLoaded),
         Some(code) => {
             let hint = match code {
@@ -166,9 +180,34 @@ fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
                 libc::ENOSYS => " (kernel built without module support)",
                 _ => "",
             };
-            Err(format!("{err}{hint}"))
+            Err((Some(code), format!("{err}{hint}")))
         }
-        None => Err(err.to_string()),
+        None => Err((None, err.to_string())),
+    }
+}
+
+fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
+    match finit_module_call(path, params, 0) {
+        Ok(outcome) => Ok(outcome),
+        // Stock module loading rejects modules whose vermagic/CRC differs from
+        // the running kernel. Built-in KernelPatch LKM variants are compiled
+        // for a GKI KMI with one particular LTS version, so retry with the
+        // kernel's force-load flags before giving up.
+        Err((Some(code), msg))
+            if matches!(code, libc::ENOEXEC | libc::EKEYREJECTED) =>
+        {
+            match finit_module_call(path, params, MODULE_INIT_FORCE_FLAGS) {
+                Ok(outcome) => {
+                    info!(
+                        "{}: loaded with forced vermagic/modversions flags",
+                        path.display()
+                    );
+                    Ok(outcome)
+                }
+                Err((_, forced_msg)) => Err(format!("{msg}; forced load failed: {forced_msg}")),
+            }
+        }
+        Err((_, msg)) => Err(msg),
     }
 }
 
@@ -308,16 +347,40 @@ fn kp_supercall(cmd: libc::c_long) -> Option<libc::c_long> {
 /// exists: blindly issuing syscall 45 may reach a foreign in-kernel
 /// KernelPatch handler (e.g. a pre-patched kernel) with undefined results.
 const KPATCH_LKM_MARKER: &str = "/data/adb/magisk/kp-next/.lkm_active";
+const KPATCH_LKM_ERROR_FILE: &str = "/data/adb/magisk/kp-next/.lkm_error";
 
 fn mark_kpatch_lkm_active() {
     if let Some(parent) = Path::new(KPATCH_LKM_MARKER).parent() {
         let _ = fs::create_dir_all(parent);
     }
     let _ = fs::write(KPATCH_LKM_MARKER, b"1");
+    let _ = fs::remove_file(KPATCH_LKM_ERROR_FILE);
 }
 
 fn clear_kpatch_lkm_marker() {
     let _ = fs::remove_file(KPATCH_LKM_MARKER);
+}
+
+fn record_kpatch_lkm_error(msg: &str) {
+    if let Some(parent) = Path::new(KPATCH_LKM_ERROR_FILE).parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(KPATCH_LKM_ERROR_FILE, msg.as_bytes());
+}
+
+fn clear_kpatch_lkm_error() {
+    let _ = fs::remove_file(KPATCH_LKM_ERROR_FILE);
+}
+
+/// Last KernelPatch LKM auto-load failure from this boot, if any.
+pub fn kpatch_lkm_last_error() -> Option<String> {
+    let err = fs::read_to_string(KPATCH_LKM_ERROR_FILE).ok()?;
+    let err = err.trim();
+    if err.is_empty() {
+        None
+    } else {
+        Some(err.to_string())
+    }
 }
 
 /// Whether the KernelPatch LKM backend is loaded and its supercall works.
@@ -676,6 +739,7 @@ fn try_load_kpatch_candidates(
                 if kpatch_lkm_ready() {
                     return Ok(path);
                 }
+                let _ = fs::remove_file(KPATCH_LKM_MARKER);
                 return Err(format!(
                     "{} was loaded but supercall 45 is not responding",
                     path.display()
@@ -707,6 +771,7 @@ fn kpatch_info_line() -> String {
 fn load_kpatch_lkm(enabled: bool) {
     // Modules never survive a reboot, so drop the previous boot's marker.
     clear_kpatch_lkm_marker();
+    clear_kpatch_lkm_error();
     if !enabled {
         info!("kpatch: disabled by setting, skipping KernelPatch LKM");
         return;
@@ -729,7 +794,10 @@ fn load_kpatch_lkm(enabled: bool) {
                 path.display()
             );
         }
-        Err(e) => error!("kpatch: {e}"),
+        Err(e) => {
+            record_kpatch_lkm_error(&e);
+            error!("kpatch: {e}");
+        }
     }
 }
 
@@ -744,6 +812,9 @@ pub fn kpatch_lkm_status_lines() -> Vec<String> {
         }
     } else {
         lines.push("module: not loaded".to_string());
+        if let Some(err) = kpatch_lkm_last_error() {
+            lines.push(format!("error: {err}"));
+        }
     }
     lines.push(kpatch_info_line());
     match find_kpatch_lkm() {
@@ -769,6 +840,7 @@ pub fn load_kpatch_lkm_manual() -> i32 {
         |path, err| eprintln!("kpatch: failed to load {}: {err}", path.display()),
     ) {
         Ok(path) => {
+            clear_kpatch_lkm_error();
             println!("kpatch: loaded {}", path.display());
             if let Some(ver) = kpatch_lkm_version() {
                 println!("kpatch: active (version {ver})");
@@ -776,6 +848,7 @@ pub fn load_kpatch_lkm_manual() -> i32 {
             0
         }
         Err(e) => {
+            record_kpatch_lkm_error(&e);
             eprintln!("kpatch: {e}");
             1
         }
@@ -833,30 +906,79 @@ pub fn load_kernel_modules(kpatch_enabled: bool) {
     }
 }
 
-/// Manually load a single kernel module, used by `magisk --load-ko`.
-pub fn load_ko_manual(path: &str, params: &str) -> i32 {
-    let file = Path::new(path);
-    if !file.is_file() {
-        eprintln!("{path}: not a regular file");
-        return 1;
+/// Resolve an argument for `magisk load`. Accepts an existing file, a bare
+/// file name found in the known KernelPatch search directories, or the name of
+/// one of the LKM variants embedded in Magisk (materialized on demand).
+fn resolve_load_path(path: &str) -> Option<std::path::PathBuf> {
+    let requested = Path::new(path);
+    if requested.is_file() {
+        return Some(requested.to_path_buf());
     }
-    match try_load(file, params) {
+    let base = requested.file_name()?.to_str()?;
+    for dir in kpatch_search_dirs() {
+        let candidate = dir.join(base);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    EMBEDDED_KPATCH_KOS
+        .iter()
+        .find(|(name, _)| *name == base)
+        .and_then(|(name, bytes)| materialize_embedded_kpatch_lkm(name, bytes))
+        .map(|(path, _)| path)
+}
+
+/// Manually load a single kernel module, used by `magisk load FILE`.
+pub fn load_ko_manual(path: &str, params: &str) -> i32 {
+    let Some(file) = resolve_load_path(path) else {
+        eprintln!("{path}: No such file or directory (os error 2)");
+        let base = Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path);
+        if is_kpatch_ko(base) {
+            let hint = EMBEDDED_KPATCH_KOS
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join(", ");
+            eprintln!("kpatch: no such kernelpatch module; available built-ins: {hint}");
+            eprintln!("kpatch: run `magisk --kp-lkm load` to load the best match automatically");
+        }
+        return 1;
+    };
+    let display = file.display().to_string();
+    let is_kpatch = is_kpatch_ko(&file.file_name().unwrap_or_default().to_string_lossy());
+    match try_load(&file, params) {
         Ok(outcome @ (LoadOutcome::Loaded | LoadOutcome::AlreadyLoaded)) => {
-            if is_kpatch_ko(&file.file_name().unwrap_or_default().to_string_lossy()) {
+            if is_kpatch {
                 mark_kpatch_lkm_active();
+                if !kpatch_lkm_ready() {
+                    let _ = fs::remove_file(KPATCH_LKM_MARKER);
+                    let msg = format!(
+                        "{} was loaded but supercall 45 is not responding",
+                        display
+                    );
+                    record_kpatch_lkm_error(&msg);
+                    eprintln!("{msg}");
+                    return 1;
+                }
             }
             match outcome {
                 LoadOutcome::Loaded => {
-                    println!("{path}: loaded");
+                    println!("{display}: loaded");
                 }
                 _ => {
-                    println!("{path}: already loaded");
+                    println!("{display}: already loaded");
                 }
             }
             0
         }
         Err(e) => {
-            eprintln!("{path}: {e}");
+            if is_kpatch {
+                record_kpatch_lkm_error(&format!("{display}: {e}"));
+            }
+            eprintln!("{display}: {e}");
             1
         }
     }

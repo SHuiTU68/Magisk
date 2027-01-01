@@ -47,7 +47,12 @@ class WebUiBridge(
 
     private fun runShell(command: String): ExecResult {
         return try {
-            val result = Shell.cmd(command).exec()
+            // Module WebUIs run through Magisk's root shell, whose inherited
+            // PATH can be limited to Magisk's own busybox directory. Prepend
+            // the system paths so tools like getprop resolve for every page.
+            val wrapped = "export PATH=/system/bin:/system/xbin:/vendor/bin:" +
+                "/product/bin:/system_ext/bin:/data/adb/magisk:\$PATH;" + command
+            val result = Shell.cmd(wrapped).exec()
             ExecResult(
                 code = result.code,
                 stdout = result.out.joinToString("\n"),

@@ -24,6 +24,7 @@ data class ExperimentalUiState(
     val kpatchKpmCount: Int? = null,
     val kpatchCandidate: String? = null,
     val kpatchKernel: String? = null,
+    val kpatchError: String? = null,
 )
 
 class ExperimentalViewModel : BaseViewModel() {
@@ -104,6 +105,7 @@ class ExperimentalViewModel : BaseViewModel() {
             kpatchKpmCount = kpatchField("kpm: ")?.toIntOrNull(),
             kpatchCandidate = candidate,
             kpatchKernel = kpatchField("kernel: "),
+            kpatchError = kpatchField("error: "),
         )
         return StatusQuery(state, avcKnown && kpatchKnown)
     }
