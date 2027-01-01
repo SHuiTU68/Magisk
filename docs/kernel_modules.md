@@ -46,6 +46,13 @@ bar.ko debug=1 max_count=16
 su
 magisk --load-ko /data/local/tmp/foo.ko
 magisk --load-ko /data/local/tmp/bar.ko debug=1
+
+也可以使用等价的短命令（`load` 是 `magisk` 的内置 applet）：
+
+```console
+magisk load /data/local/tmp/foo.ko
+magisk load /data/local/tmp/bar.ko debug=1
+```
 ```
 
 成功或模块已加载返回 0，失败返回 1 并把错误原因打到 stderr。
@@ -102,7 +109,7 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 
 `post-fs-data` 阶段会在加载其他 `.ko` 和运行任何模块脚本之前，优先查找并加载 KernelPatch LKM：
 
-1. 查找目录：`/data/adb/magisk/kp-next/`、`/data/adb/magisk/`、`/data/adb/magisk/kernel/`（兼容旧目录 `/data/adb/kp-next/`），以及每个已启用模块的 `kernel/`
+1. 查找目录：`/data/adb/magisk/kp-next/`、`/data/adb/magisk/`、`/data/adb/magisk/kernel/`、`/data/` 根目录（兼容旧目录 `/data/adb/kp-next/`），以及每个已启用模块的 `kernel/`
    （模块带 `disable`/`remove` 或 `kernel/disable` 时跳过）；
 2. 按当前内核选择匹配的构建：从 `uname -r` 解析内核版本，并结合内核 release 字符串中的
    `androidN`（或 `ro.build.version.release`）得到 KMI，例如 `android15-6.6`；

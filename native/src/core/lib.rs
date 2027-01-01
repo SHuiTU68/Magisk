@@ -13,6 +13,7 @@ use crate::socket::Encodable;
 use base::derive::Decodable;
 use daemon::{MagiskD, connect_daemon_for_cxx};
 use logging::{android_logging, zygisk_close_logd, zygisk_get_logd, zygisk_logging};
+use kmod::load_ko_applet_main;
 use magisk::magisk_main;
 use mount::revert_unmount;
 use resetprop::{get_prop, resetprop_main};
@@ -226,6 +227,7 @@ pub mod ffi {
         #[cxx_name = "connect_daemon"]
         fn connect_daemon_for_cxx(code: RequestCode, create: bool) -> i32;
         unsafe fn magisk_main(argc: i32, argv: *mut *mut c_char) -> i32;
+        unsafe fn load_ko_applet_main(argc: i32, argv: *mut *mut c_char) -> i32;
     }
 
     // Default constructors

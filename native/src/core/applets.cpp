@@ -13,6 +13,7 @@ struct Applet {
 constexpr Applet applets[] = {
     { "su", su_client_main },
     { "resetprop", resetprop_main },
+    { "load", load_ko_applet_main },
 };
 
 constexpr Applet private_applets[] = {

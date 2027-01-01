@@ -234,7 +234,8 @@ fn load_dir(dir: &Path, label: &str) {
 const KPATCH_DIR: &str = "/data/adb/magisk";
 const KPATCH_SUBDIR: &str = "/data/adb/magisk/kp-next";
 const KPATCH_LEGACY_DIR: &str = "/data/adb/kp-next";
-const KPATCH_KO_HINT: &str = "using the built-in KernelPatch LKM variants; you may also place kernelpatch.ko or <kmi>_kernelpatch.ko in /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kp-next/kernel/ or an enabled module's kernel/ directory";
+const KPATCH_DATA_ROOT: &str = "/data";
+const KPATCH_KO_HINT: &str = "using the built-in KernelPatch LKM variants; you may also place kernelpatch.ko or <kmi>_kernelpatch.ko in /data/, /data/adb/magisk/, /data/adb/magisk/kp-next/, /data/adb/magisk/kp-next/kernel/ or an enabled module's kernel/ directory";
 
 // Built-in KernelPatch-Next LKM variants (release 0.13.16). The best match
 // for the running kernel is materialized under /data/adb/magisk/kp-next so
@@ -458,7 +459,7 @@ fn kpatch_name_score(
 
 fn kpatch_search_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
-    for base in [KPATCH_SUBDIR, KPATCH_DIR, KPATCH_LEGACY_DIR] {
+    for base in [KPATCH_SUBDIR, KPATCH_DIR, KPATCH_LEGACY_DIR, KPATCH_DATA_ROOT] {
         let dir = std::path::PathBuf::from(base);
         if dir.is_dir() && !dirs.contains(&dir) {
             dirs.push(dir.clone());
@@ -1068,4 +1069,33 @@ pub fn apply_avc_spoof(enable: bool) {
             "avc_spoof: enabled in settings but neither {AVC_SPOOF_KO} nor KernelPatch-Next is available"
         );
     }
+}
+
+/// Entry point for the `load` applet (`magisk load FILE [PARAMS...]`).
+pub fn load_ko_applet_main(argc: i32, argv: *mut *mut libc::c_char) -> i32 {
+    if argc < 2 || argv.is_null() {
+        eprintln!("Usage: load FILE [PARAMS...]");
+        return 1;
+    }
+    let read_arg = |idx: i32| -> Option<String> {
+        unsafe {
+            let ptr = *argv.offset(idx as isize);
+            if ptr.is_null() {
+                None
+            } else {
+                Some(std::ffi::CStr::from_ptr(ptr).to_string_lossy().into_owned())
+            }
+        }
+    };
+    let Some(path) = read_arg(1) else {
+        eprintln!("Usage: load FILE [PARAMS...]");
+        return 1;
+    };
+    let mut params = Vec::new();
+    for i in 2..argc {
+        if let Some(arg) = read_arg(i) {
+            params.push(arg);
+        }
+    }
+    load_ko_manual(&path, &params.join(" "))
 }
