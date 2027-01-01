@@ -137,14 +137,14 @@ private class WebUiState {
     var webCanGoBack by mutableStateOf(false)
     var filePathCallback: ValueCallback<Array<Uri>>? = null
 
-    fun setInsetsEnabled(enable: Boolean) {
+    fun updateInsetsEnabled(enable: Boolean) {
         if (isInsetsEnabled != enable) {
             isInsetsEnabled = enable
             onInsetsChanged?.invoke()
         }
     }
 
-    fun requestInsets() = setInsetsEnabled(true)
+    fun requestInsets() = updateInsetsEnabled(true)
 }
 
 private sealed interface WebUiJsDialog {
@@ -294,7 +294,7 @@ private fun WebUiView(
             onFullScreen = { fullScreen = it },
             onExit = { currentOnBack() },
             onEdgeToEdgeChange = { enable ->
-                state.setInsetsEnabled(enable)
+                state.updateInsetsEnabled(enable)
             },
         )
     }
