@@ -114,26 +114,39 @@ fun ModuleScreen(
     var pendingOnlineModule by remember { mutableStateOf<OnlineModule?>(null) }
     var showOnlineDialog by rememberSaveable { mutableStateOf(false) }
 
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            val displayName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (cursor.moveToFirst() && idx >= 0) cursor.getString(idx) else null
-            } ?: uri.lastPathSegment ?: "module.zip"
+    val filePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val displayNames = uris.map { uri ->
+                context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (cursor.moveToFirst() && idx >= 0) cursor.getString(idx) else null
+                } ?: uri.lastPathSegment ?: "module.zip"
+            }
             scope.launch {
+                val content = if (uris.size == 1) {
+                    resources.getString(CoreR.string.confirm_install, displayNames[0])
+                } else {
+                    resources.getString(
+                        CoreR.string.confirm_install_multiple,
+                        uris.size,
+                        displayNames.joinToString("\n"),
+                    )
+                }
                 val result = localInstallDialog.awaitConfirm(
                     title = confirmInstallTitle,
-                    content = resources.getString(CoreR.string.confirm_install, displayName),
+                    content = content,
                 )
                 if (result == ConfirmResult.Confirmed) {
-                    viewModel.confirmLocalInstall(uri)
+                    viewModel.confirmLocalInstall(uris)
                 }
             }
         }
     }
 
     DisposableEffect(onRegisterFab) {
-        onRegisterFab?.invoke { filePicker.launch("application/zip") }
+        onRegisterFab?.invoke { filePicker.launch(arrayOf("*/*")) }
         onDispose {
             onRegisterFab?.invoke(null)
         }
@@ -170,7 +183,7 @@ fun ModuleScreen(
         floatingActionButton = {
             if (onRegisterFab == null) {
                 FloatingActionButton(
-                    onClick = { filePicker.launch("application/zip") },
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                     content = {

@@ -54,6 +54,7 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
 
     var flashAction: String = ""
     var flashUri: Uri? = null
+    var flashUris: List<Uri> = emptyList()
     var usbDevice: String? = null
 
     val emulator = TerminalEmulator(
@@ -93,8 +94,9 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
         viewModelScope.launch {
             when (action) {
                 Const.Value.FLASH_ZIP -> {
-                    uri ?: return@launch
-                    flashZip(emulator, uri)
+                    val uris = flashUris.ifEmpty { listOfNotNull(uri) }
+                    if (uris.isEmpty()) return@launch
+                    flashZips(emulator, uris)
                 }
                 Const.Value.UNINSTALL -> {
                     _showReboot.value = false
@@ -131,66 +133,68 @@ class FlashViewModel(private val savedState: SavedStateHandle) : BaseViewModel()
         _flashState.value = if (success) State.SUCCESS else State.FAILED
     }
 
-    private suspend fun flashZip(emu: TerminalEmulator, uri: Uri) {
-        val installDir = File(AppContext.cacheDir, "flash")
-        val result = withContext(Dispatchers.IO) {
-            try {
-                installDir.deleteRecursively()
-                installDir.mkdirs()
-
-                val zipFile = if (uri.scheme == "file") {
-                    uri.toFile()
-                } else {
-                    File(installDir, "install.zip").also {
-                        try {
-                            uri.inputStream().writeTo(it)
-                        } catch (e: IOException) {
-                            val msg = if (e is FileNotFoundException) "Invalid Uri" else "Cannot copy to cache"
-                            return@withContext msg to null
-                        }
-                    }
-                }
-
-                val binary = File(installDir, "update-binary")
-                AppContext.assets.open("module_installer.sh").use { it.writeTo(binary) }
-
-                val name = uri.displayName
-                null to Triple(installDir, zipFile, name)
-            } catch (e: IOException) {
-                Timber.e(e)
-                "Unable to extract files" to null
-            }
-        }
-
-        val (error, prepResult) = result
-        if (prepResult == null) {
-            emu.appendLineOnMain("! ${error ?: "Installation failed"}")
-            _flashState.value = State.FAILED
-            return
-        }
-
-        val (dir, zipFile, displayName) = prepResult
-
-        // Start the installer with the real terminal size
+    private suspend fun flashZips(emu: TerminalEmulator, uris: List<Uri>) {
         terminalReady.await()
         val columns = emu.mColumns
         val rows = emu.mRows
-        // The name and path come from other apps, so never let the shell interpret them, and
-        // drop control characters from the name so it can't send escape sequences to the terminal
-        emu.appendLineOnMain("- Installing ${displayName.filterNot { it.isISOControl() }}")
-        val success = withContext(Dispatchers.IO) {
-            runSuCommand(
-                emu, columns, rows,
-                "sh ${File(dir, "update-binary").path.shellQuoted()} dummy 1 " +
-                "${zipFile.absolutePath.shellQuoted()}; " +
-                "EXIT=\$?; " +
-                "if [ \$EXIT -ne 0 ]; then echo '! Installation failed'; fi; " +
-                "exit \$EXIT"
-            )
-        }
+        val installDir = File(AppContext.cacheDir, "flash")
+        var allSuccess = true
+        for (uri in uris) {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    installDir.deleteRecursively()
+                    installDir.mkdirs()
 
-        Shell.cmd("cd /", "rm -rf $dir ${Const.TMPDIR}").submit()
-        _flashState.value = if (success) State.SUCCESS else State.FAILED
+                    val zipFile = if (uri.scheme == "file") {
+                        uri.toFile()
+                    } else {
+                        File(installDir, "install.zip").also {
+                            try {
+                                uri.inputStream().writeTo(it)
+                            } catch (e: IOException) {
+                                val msg = if (e is FileNotFoundException) "Invalid Uri" else "Cannot copy to cache"
+                                return@withContext msg to null
+                            }
+                        }
+                    }
+
+                    val binary = File(installDir, "update-binary")
+                    AppContext.assets.open("module_installer.sh").use { it.writeTo(binary) }
+
+                    val name = uri.displayName
+                    null to Triple(installDir, zipFile, name)
+                } catch (e: IOException) {
+                    Timber.e(e)
+                    "Unable to extract files" to null
+                }
+            }
+
+            val (error, prepResult) = result
+            if (prepResult == null) {
+                emu.appendLineOnMain("! ${error ?: "Installation failed"}")
+                allSuccess = false
+                continue
+            }
+
+            val (dir, zipFile, displayName) = prepResult
+            // The name and path come from other apps, so never let the shell interpret them, and
+            // drop control characters from the name so it can't send escape sequences to the terminal
+            emu.appendLineOnMain("- Installing ${displayName.filterNot { it.isISOControl() }}")
+            val success = withContext(Dispatchers.IO) {
+                val ok = runSuCommand(
+                    emu, columns, rows,
+                    "sh ${File(dir, "update-binary").path.shellQuoted()} dummy 1 " +
+                    "${zipFile.absolutePath.shellQuoted()}; " +
+                    "EXIT=\$?; " +
+                    "if [ \$EXIT -ne 0 ]; then echo '! Installation failed'; fi; " +
+                    "exit \$EXIT"
+                )
+                Shell.cmd("cd /", "rm -rf $dir ${Const.TMPDIR}").exec()
+                ok
+            }
+            if (!success) allSuccess = false
+        }
+        _flashState.value = if (allSuccess) State.SUCCESS else State.FAILED
     }
 
     fun saveLog() {

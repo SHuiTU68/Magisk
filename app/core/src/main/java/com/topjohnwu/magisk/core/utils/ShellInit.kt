@@ -13,6 +13,12 @@ open class ShellInit : Shell.Initializer() {
             add("export BOOTMODE=true")
             if (shell.isRoot) {
                 add("export MAGISKTMP=\$(magisk --path)")
+                add("INTL=\"\"")
+                add("if [ -f \"\$MAGISKTMP/.n\" ]; then INTL=\"\$MAGISKTMP/\$(cat \"\$MAGISKTMP/.n\" 2>/dev/null)\"; [ -d \"\$INTL/device\" ] || INTL=\"\"; fi")
+                add("if [ -z \"\$INTL\" ]; then for d in \$MAGISKTMP/* \$MAGISKTMP/.magisk \$MAGISKTMP/.tmp; do if [ -f \"\$d/config\" ] && [ -d \"\$d/device\" ]; then INTL=\"\$d\"; break; fi; done; fi")
+                // Ensure module installers/scripts get Magisk's own BusyBox
+                // applets (unzip, etc.) instead of OEM/system variants.
+                add("[ -d \"\$INTL/busybox\" ] && export PATH=\"\$INTL/busybox:\$PATH\"")
             }
         }.exec()
 

@@ -757,6 +757,9 @@ private fun buildThemeOverrideCss(scheme: ColorScheme): String {
         return String.format(Locale.ROOT, "rgba(%d,%d,%d,%.2f)", r, g, b, alpha)
     }
 
+    // Standard Material tokens are safe to force: module pages either rely on
+    // them for Material Web components or use their own custom variables.
+    val forced = linkedMapOf<String, String>()
     val colors = linkedMapOf<String, String>()
     for ((name, color) in themeColors(scheme)) {
         colors[name] = color.hex()
@@ -765,22 +768,25 @@ private fun buildThemeOverrideCss(scheme: ColorScheme): String {
     // these prevents pages from falling back to a hardcoded light palette
     // when WebView's prefers-color-scheme disagrees with the app theme.
     for ((name, color) in materialColorTokens(scheme)) {
-        colors["md-sys-color-$name"] = color.hex()
+        forced["md-sys-color-$name"] = color.hex()
     }
-    colors["mdc-theme-primary"] = scheme.primary.hex()
-    colors["mdc-theme-on-primary"] = scheme.onPrimary.hex()
-    colors["mdc-theme-secondary"] = scheme.secondary.hex()
-    colors["mdc-theme-on-secondary"] = scheme.onSecondary.hex()
-    colors["mdc-theme-surface"] = scheme.surface.hex()
-    colors["mdc-theme-on-surface"] = scheme.onSurface.hex()
-    colors["mdc-theme-background"] = scheme.background.hex()
-    colors["mdc-theme-error"] = scheme.error.hex()
-    colors["mdc-theme-on-error"] = scheme.onError.hex()
-    colors["mdc-theme-text-primary-on-background"] = scheme.onSurface.hex()
-    colors["mdc-theme-text-secondary-on-background"] = scheme.onSurfaceVariant.hex()
-    colors["mdc-theme-text-hint-on-background"] = scheme.outline.hex()
+    forced["mdc-theme-primary"] = scheme.primary.hex()
+    forced["mdc-theme-on-primary"] = scheme.onPrimary.hex()
+    forced["mdc-theme-secondary"] = scheme.secondary.hex()
+    forced["mdc-theme-on-secondary"] = scheme.onSecondary.hex()
+    forced["mdc-theme-surface"] = scheme.surface.hex()
+    forced["mdc-theme-on-surface"] = scheme.onSurface.hex()
+    forced["mdc-theme-background"] = scheme.background.hex()
+    forced["mdc-theme-error"] = scheme.error.hex()
+    forced["mdc-theme-on-error"] = scheme.onError.hex()
+    forced["mdc-theme-text-primary-on-background"] = scheme.onSurface.hex()
+    forced["mdc-theme-text-secondary-on-background"] = scheme.onSurfaceVariant.hex()
+    forced["mdc-theme-text-hint-on-background"] = scheme.outline.hex()
     // Common aliases used by module WebUIs that do not import
-    // /internal/colors.css (e.g. the PUI theme page).
+    // /internal/colors.css (e.g. the PUI theme page). These must stay
+    // non-important: module pages such as ReZygisk define their own
+    // --background/--dim/--icon-bc variables via CSS or inline JS theme
+    // switching, and forcing ours would produce mismatched cards/text.
     val aliases = linkedMapOf(
         "bg" to scheme.surface.hex(),
         "background" to scheme.surface.hex(),
@@ -820,8 +826,11 @@ private fun buildThemeOverrideCss(scheme: ColorScheme): String {
     return buildString {
         append(":root {\n")
         append("  color-scheme: ").append(if (dark) "dark" else "light").append(" !important;\n")
-        for ((name, value) in colors) {
+        for ((name, value) in forced) {
             append("  --").append(name).append(": ").append(value).append(" !important;\n")
+        }
+        for ((name, value) in colors) {
+            append("  --").append(name).append(": ").append(value).append(";\n")
         }
         append("}\n")
     }

@@ -16,6 +16,7 @@ sealed interface Route : NavKey, Parcelable {
         val action: String,
         val additionalData: String? = null,
         val usbDevice: String? = null,
+        val additionalUris: List<String> = emptyList(),
     ) : Route
 
     @Parcelize

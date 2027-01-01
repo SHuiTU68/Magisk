@@ -121,8 +121,17 @@ class ModuleViewModel : AsyncLoadViewModel() {
         }
     }
 
-    fun confirmLocalInstall(uri: Uri) {
-        navigateTo(Route.Flash(Const.Value.FLASH_ZIP, uri.toString()))
+    fun confirmLocalInstall(uri: Uri) = confirmLocalInstall(listOf(uri))
+
+    fun confirmLocalInstall(uris: List<Uri>) {
+        val first = uris.firstOrNull() ?: return
+        navigateTo(
+            Route.Flash(
+                Const.Value.FLASH_ZIP,
+                first.toString(),
+                additionalUris = uris.map { it.toString() },
+            )
+        )
     }
 
     fun runAction(dir: String, name: String) {

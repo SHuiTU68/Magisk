@@ -323,12 +323,26 @@ fn kpatch_lkm_kpm_count() -> Option<libc::c_long> {
 
 fn kernel_release() -> String {
     let mut uts: libc::utsname = unsafe { std::mem::zeroed() };
-    if unsafe { libc::uname(&mut uts) } != 0 {
-        return String::new();
+    if unsafe { libc::uname(&mut uts) } == 0 {
+        let release = unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        if !release.is_empty() {
+            return release;
+        }
     }
-    unsafe { std::ffi::CStr::from_ptr(uts.release.as_ptr()) }
-        .to_string_lossy()
-        .into_owned()
+    if let Ok(release) = fs::read_to_string("/proc/sys/kernel/osrelease") {
+        let release = release.trim();
+        if !release.is_empty() {
+            return release.to_string();
+        }
+    }
+    if let Ok(version) = fs::read_to_string("/proc/version") {
+        if let Some(release) = version.split_whitespace().nth(2) {
+            return release.to_string();
+        }
+    }
+    String::new()
 }
 
 fn parse_kernel_mm(release: &str) -> Option<(u32, u32)> {
@@ -358,6 +372,20 @@ fn android_version_label() -> Option<u32> {
         Some(ver)
     } else {
         None
+    }
+}
+
+fn parse_gki_generation(release: &str) -> Option<u32> {
+    let lower = release.to_ascii_lowercase();
+    let pos = lower.find("android")?;
+    let rest = &release[pos + "android".len()..];
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    let rest = rest.strip_prefix('-')?;
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        None
+    } else {
+        digits.parse().ok()
     }
 }
 
@@ -417,6 +445,13 @@ fn kpatch_name_score(
     }
     if lower == "kernelpatch.ko" || lower == "kernelpatch-lkm.ko" {
         score = score.max(60);
+    }
+    // Newer 6.18 kernels distinguish KMI generations (kg5/kg6).
+    if lower.contains("-kg")
+        && let Some(generation) = parse_gki_generation(&kernel_release())
+        && !lower.contains(&format!("-kg{generation}"))
+    {
+        score = score.saturating_sub(4);
     }
     Some(score)
 }

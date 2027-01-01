@@ -20,11 +20,28 @@ static const char *bbpath() {
     return path.data();
 }
 
+static const char *bbappletdir() {
+    static string path;
+    path = get_magisk_tmp();
+    path += "/" + intl_path("busybox");
+    if (access(path.data(), X_OK) == 0)
+        return path.data();
+    return nullptr;
+}
+
+static void setup_bb_path() {
+    char new_path[4096];
+    const char *applets = bbappletdir();
+    if (applets)
+        ssprintf(new_path, sizeof(new_path), "%s:%s:%s", applets, getenv("PATH"), get_magisk_tmp());
+    else
+        ssprintf(new_path, sizeof(new_path), "%s:%s", getenv("PATH"), get_magisk_tmp());
+    setenv("PATH", new_path, 1);
+}
+
 static void set_script_env() {
     setenv("ASH_STANDALONE", "1", 1);
-    char new_path[4096];
-    ssprintf(new_path, sizeof(new_path), "%s:%s", getenv("PATH"), get_magisk_tmp());
-    setenv("PATH", new_path, 1);
+    setup_bb_path();
     if (MagiskD::Get().zygisk_enabled())
         setenv("ZYGISK_ENABLED", "1", 1);
 };
@@ -158,6 +175,7 @@ void install_module(Utf8CStr file) {
     setenv("ZIPFILE", zip, 1);
     setenv("ASH_STANDALONE", "1", 1);
     setenv("MAGISKTMP", get_magisk_tmp(), 0);
+    setup_bb_path();
     free(zip);
 
     int fd = xopen("/dev/null", O_RDONLY);
