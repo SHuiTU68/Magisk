@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::os::fd::IntoRawFd;
 use std::path::{Component, Path};
 use std::ptr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAGISK_BIN_INJECT_PARTITIONS: [&Utf8CStr; 4] = [
     cstr!("/system/"),
@@ -529,6 +529,9 @@ const OVERLAY_SKIP_ROOTS: [&str; 5] = [
     "/system", "/product", "/vendor", "/system_ext", "/data",
 ];
 
+const OVERLAY_DATA_STAGING_BASE: &str = "/data/adb/.magisk_overlay";
+static OVERLAY_DATA_CLEANED: AtomicBool = AtomicBool::new(false);
+
 fn overlay_kernel_supported() -> bool {
     std::fs::read_to_string("/proc/filesystems")
         .map(|s| {
@@ -536,6 +539,12 @@ fn overlay_kernel_supported() -> bool {
                 .any(|line| line.split_whitespace().last() == Some("overlay"))
         })
         .unwrap_or(false)
+}
+
+fn overlay_fs_type(path: &str) -> Option<String> {
+    parse_mount_info("self")
+        .into_iter()
+        .find_map(|info| (info.target == path).then_some(info.fs_type))
 }
 
 fn overlay_normalize_path(path: &str) -> String {
@@ -558,6 +567,74 @@ struct OverlayStaging {
 }
 
 impl OverlayStaging {
+    // Actually mount a tiny OverlayFS using the candidate staging directory as
+    // upper/work. This catches kernels where overlayfs exists but refuses a
+    // tmpfs upper layer (missing d_type/xattr support), so callers can switch
+    // to the ext4 staging fallback instead of failing every module directory.
+    fn probe(root: &str) -> bool {
+        let probe = format!("{root}/probe");
+        let probe_c = Utf8CString::from(probe.clone());
+        if probe_c.mkdirs(0o700).is_err() {
+            return false;
+        }
+        let lower = format!("{probe}/l");
+        let upper = format!("{probe}/u");
+        let work = format!("{probe}/w");
+        let merged = format!("{probe}/m");
+        let mut ok = true;
+        for dir in [&lower, &upper, &work, &merged] {
+            let dir_c = Utf8CString::from(dir.clone());
+            if dir_c.mkdirs(0o700).is_err() {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            let mut data = format!("lowerdir={lower},upperdir={upper},workdir={work}");
+            let data_c = Utf8CStr::from_string(&mut data);
+            let mut merged_s = merged.clone();
+            let merged_c = Utf8CStr::from_string(&mut merged_s);
+            let flags = MsFlags::MS_RDONLY | MsFlags::MS_NOSUID | MsFlags::MS_NODEV;
+            ok = nix::mount::mount(
+                Some(cstr!("overlay")),
+                merged_c,
+                Some(cstr!("overlay")),
+                flags,
+                Some(data_c),
+            )
+            .is_ok();
+            if ok {
+                ok = merged_c.unmount().is_ok();
+            }
+        }
+        if probe_c.remove_all().is_err() {
+            ok = false;
+        }
+        ok
+    }
+
+    fn prepare(root: &str) -> Option<Self> {
+        let root_c = Utf8CString::from(root.to_string());
+        if root_c.mkdirs(0o755).is_err() {
+            return None;
+        }
+        if !Self::probe(root) {
+            root_c.remove_all().ok();
+            return None;
+        }
+        let link = format!("{root}/m");
+        let link_c = Utf8CString::from(link.clone());
+        let target = Utf8CString::from(MODULEROOT);
+        if link_c.create_symlink_to(&target).is_err() {
+            root_c.remove_all().ok();
+            return None;
+        }
+        Some(OverlayStaging {
+            root: root.to_string(),
+            modules_link: link,
+        })
+    }
+
     fn create() -> Option<Self> {
         if !overlay_kernel_supported() {
             return None;
@@ -574,26 +651,48 @@ impl OverlayStaging {
             get_magisk_tmp().as_str(),
             intl_path("overlay")
         );
-        let candidates = [
+        let tmpfs_candidates = [
             format!("/mnt/vendor/{name}"),
             format!("{fallback_base}/{name}"),
         ];
-        for root in candidates {
-            let root_c = Utf8CString::from(root.clone());
-            if root_c.mkdirs(0o755).is_err() {
-                continue;
+        for root in tmpfs_candidates {
+            if let Some(staging) = Self::prepare(&root) {
+                info!("overlay: using tmpfs staging directory {}", staging.root);
+                return Some(staging);
             }
-            let link = format!("{root}/m");
-            let link_c = Utf8CString::from(link.clone());
-            let target = Utf8CString::from(MODULEROOT);
-            if link_c.create_symlink_to(&target).is_ok() {
-                info!("overlay: using staging directory {root}");
-                return Some(OverlayStaging {
-                    root,
-                    modules_link: link,
-                });
+        }
+
+        // tmpfs staging failed overlayfs upperdir validation; fall back to the
+        // ext4-backed /data partition instead of giving up on overlayfs.
+        let data_fs = overlay_fs_type("/data");
+        match data_fs.as_deref() {
+            Some("ext4") | Some("f2fs") => {
+                let base_c = Utf8CString::from(OVERLAY_DATA_STAGING_BASE.to_string());
+                if !OVERLAY_DATA_CLEANED.swap(true, Ordering::AcqRel) {
+                    base_c.remove_all().ok();
+                }
+                if base_c.mkdirs(0o700).is_ok() {
+                    let root = format!("{OVERLAY_DATA_STAGING_BASE}/{name}");
+                    if let Some(staging) = Self::prepare(&root) {
+                        info!(
+                            "overlay: tmpfs staging unsupported, using {} staging directory {}",
+                            data_fs.as_deref().unwrap_or("data"),
+                            staging.root
+                        );
+                        return Some(staging);
+                    }
+                }
             }
-            root_c.remove_all().ok();
+            Some(fs) => {
+                warn!(
+                    "overlay: tmpfs upper unsupported and /data is {fs}, not ext4; falling back to Magic Mount"
+                );
+            }
+            None => {
+                warn!(
+                    "overlay: tmpfs upper unsupported and /data not found; falling back to Magic Mount"
+                );
+            }
         }
         None
     }

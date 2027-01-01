@@ -26,8 +26,14 @@ OverlayFS 视图：
 - `lowerdir` 通过中性路径 `<staging>/m` 指向 `/data/adb/modules`，mountinfo 中不再出现
   `/adb/modules`；overlay 挂载的 `root` 为 `/`，不会触发基于 root 字段的挂载检测。
 - OverlayFS 挂载在 DenyList / isolated 进程中也保留，因此字体、主题在所有应用里继续生效。
-- 任何自动条件不满足时（内核不支持 OverlayFS、目录下有现成子挂载、路径包含深层
-  `.replace` 等）会自动逐目录回退到原有 Magic Mount，不会影响启动。
+- 启动时会实际探测当前 staging 是否支持作为 overlay upper/work：
+  - 先尝试 tmpfs 候选目录（`/mnt/vendor`、Magisk tmpfs），真实挂载一个最小 OverlayFS
+    再卸载，验证内核允许 tmpfs 作为 upperdir；
+  - 如果 tmpfs 不支持（例如缺少 `d_type`/xattr 支持）或探测失败，自动改用 `/data`
+    的 ext4/f2fs 分区（`/data/adb/.magisk_overlay`）作为 staging，并在下次启动时清理旧目录；
+  - 如果 ext4 也不可用才回退到 Magic Mount。
+- 任何自动条件不满足时（内核不支持 OverlayFS、tmpfs/ext4 staging 探测失败、目录下有
+  现成子挂载、路径包含深层 `.replace` 等）会自动逐目录回退到原有 Magic Mount，不会影响启动。
 
 ### 2. 未授权 root 的应用自动隐藏运行时挂载
 
