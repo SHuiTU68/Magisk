@@ -32,7 +32,7 @@ Options:
    --avc-spoof on|off|status toggle AVC log spoofing (avc_spoof.ko)
    --hide-path ls|add|rm|clear
                              manage mount paths hidden from app namespaces
-   --su-hidden on|off|status migrate su out of PATH directories
+   --su-hidden on|off|status secure su mode: hide fixed su path, keep su working for granted apps
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -550,13 +550,14 @@ fn su_hidden_cli(action: &str) -> i32 {
             match db_exec_sql(&sql) {
                 Ok(_) => {
                     if enable {
-                        println!("su-hidden: enabled for next boot");
-                        println!("su will be removed from PATH directories (/system/bin/su, ...)");
-                        println!("and moved into the randomized Magisk internal directory.");
-                        println!("Use 'magisk su' or <magisk_tmp>/.magisk/su afterwards.");
-                        println!("WARNING: apps relying on the 'su' command will lose root access.");
+                        println!("su-hidden: secure su enabled for next boot");
+                        println!("fixed su symlink (<magisk_tmp>/su) is removed; PATH su entries");
+                        println!("point into the randomized internal directory.");
+                        println!("Pre-granted apps can still run `su` normally; ungranted apps");
+                        println!("and detectors never see the su mount.");
                     } else {
-                        println!("su-hidden: disabled for next boot (su returns to PATH)");
+                        println!("su-hidden: secure su disabled for next boot");
+                        println!("traditional ./magisk su links will be restored.");
                     }
                     0
                 }
@@ -569,7 +570,9 @@ fn su_hidden_cli(action: &str) -> i32 {
         "status" => {
             match db_exec_sql("SELECT value FROM settings WHERE key='su_hidden'") {
                 Ok(lines) => {
-                    let enabled = lines.iter().any(|l| l.ends_with("=1"));
+                    // Secure su mode is on by default until explicitly disabled.
+                    let disabled = lines.iter().any(|l| l.ends_with("=0"));
+                    let enabled = !disabled;
                     println!("{}", if enabled { "enabled" } else { "disabled" });
                     0
                 }

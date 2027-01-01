@@ -245,7 +245,7 @@ impl MagiskD {
             DbEntryKey::ZygiskConfig => self.is_emulator as i32,
             DbEntryKey::BootloopCount => 0,
             DbEntryKey::AvcSpoof => -1,
-            DbEntryKey::SuHidden => 0,
+            DbEntryKey::SuHidden => -1, // secure su mode enabled by default
             _ => -1,
         };
         let mut func = |_: &[String], values: &DbValues| {

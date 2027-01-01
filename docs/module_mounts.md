@@ -87,19 +87,27 @@ magisk --hide-path clear
 DenyList / logcat 路径则直接读取；App「实验性设置」页提供图形化管理。修改后对新启动的
 应用进程生效。
 
-### 6. su 迁移至安全位置（su_hidden）
+### 6. 安全 su 模式（su_hidden，默认开启）
 
 ```sh
 magisk --su-hidden on|off|status
 ```
 
-默认关闭。开启后（重启生效）：
+安全与可用兼得：Magisk 的 root 授权由 `magiskd` 按调用 UID 查 superuser 表决定，与 `su`
+文件所在路径无关，因此可以按 UID 区分可见性而不是一刀切删掉 `su`。
 
-- `inject_magisk_bins()` 不再把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录；
-- `apply_su_hidden()` 移除 Magisk tmpfs 根目录的 `su` 软链，改在每次启动随机命名的内部
-  目录中创建 `su -> ../magisk`；
-- `magisk su` 仍可用；依赖 `su` 命令的第三方应用会失去入口，可通过 ADB 执行
-  `magisk --su-hidden off` 恢复。
+开启后（重启生效）：
+
+- `apply_su_hidden()` 移除 Magisk tmpfs 根目录的固定 `su` 软链（`/sbin/su`、
+  `/debug_ramdisk/su` 等检测路径不再存在），并在每次启动随机命名的内部目录中创建
+  `su -> ../magisk`；
+- `inject_magisk_bins()` 仍把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录，
+  但其符号链接目标指向上述随机内部目录，而非固定的 `./magisk`；
+- **已预授权 root 的应用与 Magisk 管理器**不会执行 `revert_unmount()`，PATH 中的 `su`
+  照常可用，执行 `su` 正常获取 root；
+- **未授权应用与 isolated 进程**由 `revert_unmount()` 卸载 `/system/bin` 等运行时目录的
+  Magisk 挂载，根本看不到 `su`，Duck Detector 等检测工具也无法通过固定路径发现它；
+- 关闭（`magisk --su-hidden off`）后恢复传统 `./magisk` 软链。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的

@@ -156,8 +156,9 @@
     <string name="settings_denylist_config_summary">Select the processes to be included on the denylist</string>
     <string name="settings_avc_spoof">AVC log spoof</string>
     <string name="settings_avc_spoof_summary">Disguise SELinux denials from the Magisk domain as an ordinary app (priv_app); enabled by default</string>
-    <string name="settings_su_hidden">Migrate su to a safe location</string>
-    <string name="settings_su_hidden_summary">Remove su from PATH directories (/system/bin/su, ...) and move it into the randomized Magisk internal directory. Warning: apps that rely on the su command (including this manager) will lose root access; restore with \"magisk --su-hidden off\" over ADB.</string>
+    <string name="settings_su_hidden">Secure su mode</string>
+    <string name="settings_su_hidden_summary">Remove the fixed su symlink (/sbin/su, /debug_ramdisk/su) and point PATH su entries into the randomized internal directory. Ungranted apps and detectors cannot see su, while pre-granted apps can still use `su` to obtain root. Enabled by default.</string>
+    <string name="settings_su_hidden_failed">Failed to update secure su mode</string>
     <string name="settings_hide_paths">Hidden mount paths</string>
     <string name="settings_hide_paths_summary">Mount entries whose root or target starts with these paths are unmounted in every unprivileged app namespace, e.g. /adb/modules to hide module traces</string>
     <string name="settings_hide_paths_empty">No hidden paths configured</string>

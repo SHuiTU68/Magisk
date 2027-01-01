@@ -96,7 +96,7 @@ class ExperimentalViewModel : BaseViewModel() {
             }
             if (result == null || !result.isSuccess) {
                 _uiState.update { it.copy(suHidden = !enabled) }
-                showToast(CoreR.string.settings_hide_paths_failed)
+                showToast(CoreR.string.settings_su_hidden_failed)
             } else {
                 refresh()
             }

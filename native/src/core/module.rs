@@ -490,6 +490,24 @@ impl FsNode {
                 {
                     module_log!("mklink", path.worker(), "./magiskpolicy");
                     path.worker().create_symlink_to(cstr!("./magiskpolicy"))?;
+                } else if path
+                    .real()
+                    .file_name()
+                    .is_some_and(|name| name == "su")
+                    && su_hidden_enabled()
+                {
+                    // Secure su mode: the PATH su entry points into the
+                    // randomized internal directory instead of the fixed
+                    // ./magisk link. Pre-granted apps still resolve `su` and
+                    // obtain root normally, while ungranted apps have this
+                    // runtime mount removed by revert_unmount().
+                    let target = Utf8CString::from(format!(
+                        "{}/{}",
+                        get_magisk_tmp(),
+                        intl_path("su")
+                    ));
+                    module_log!("mklink", path.worker(), &target);
+                    path.worker().create_symlink_to(&target)?;
                 } else {
                     module_log!("mklink", path.worker(), "./magisk");
                     path.worker().create_symlink_to(cstr!("./magisk"))?;
@@ -999,11 +1017,11 @@ fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
     }
 }
 
-// Move the `su` applet out of the Magisk tmpfs root when the su_hidden
-// setting is enabled: the public /sbin/su (or /debug_ramdisk/su) symlink is
-// removed and re-created inside the randomized internal directory (0711,
-// random per-boot name), so classic detection paths stop resolving while su
-// stays reachable via <magisk_tmp>/.<random>/su. Called from post-fs-data.
+// Secure su mode: remove the fixed `<magisk_tmp>/su` symlink (the classic
+// /sbin/su or /debug_ramdisk/su detection path) and place the su applet link
+// inside the randomized per-boot internal directory instead. PATH entries
+// injected by inject_magisk_bins() point at that internal link, so pre-granted
+// apps can still execute `su` normally while ungranted apps never see it.
 pub fn apply_su_hidden(enable: bool) {
     let tmp = get_magisk_tmp();
     if tmp.is_empty() {
@@ -1020,7 +1038,7 @@ pub fn apply_su_hidden(enable: bool) {
             if !intl_su.exists() {
                 intl_su.create_symlink_to(cstr!("../magisk"))?;
             }
-            info!("su_hidden: su applet moved into internal directory");
+            info!("su_hidden: fixed su link removed; secure su active in internal directory");
         } else {
             intl_su.remove().ok();
             if !su_link.exists() {
@@ -1200,19 +1218,18 @@ fn get_path_env() -> String {
         .unwrap_or_default()
 }
 
-// Whether the "su_hidden" setting is enabled. When enabled, su is no longer
-// injected into PATH directories (/system/bin/su and friends) and the su
-// applet is moved out of the Magisk tmpfs root (see apply_su_hidden).
+// Whether secure su mode is enabled (default on). In this mode the fixed
+// <magisk_tmp>/su symlink is gone and PATH su entries point into the
+// randomized internal directory; granted apps still get root via `su`.
 fn su_hidden_enabled() -> bool {
     crate::daemon::MAGISKD
         .get()
         .map(|d| d.get_db_setting(crate::ffi::DbEntryKey::SuHidden) != 0)
-        .unwrap_or(false)
+        .unwrap_or(true)
 }
 
 fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
-    let hide_su = su_hidden_enabled();
-    fn inject(children: &mut FsNodeMap, hide_su: bool) {
+    fn inject(children: &mut FsNodeMap) {
         let mut path = cstr::buf::default().join_path(get_magisk_tmp());
 
         // Inject binaries
@@ -1235,13 +1252,12 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
             },
         );
 
-        // Inject applet symlinks. su is skipped when the su_hidden setting is
-        // enabled so no su file is mounted into PATH directories.
+        // Inject applet symlinks. su is always present in PATH so authorized
+        // apps can run `su`; its target is randomized in secure su mode and
+        // the mount is removed from ungranted app namespaces by revert_unmount.
+        children.insert("su".to_string(), FsNode::MagiskLink);
         children.insert("resetprop".to_string(), FsNode::MagiskLink);
         children.insert("supolicy".to_string(), FsNode::MagiskLink);
-        if !hide_su {
-            children.insert("su".to_string(), FsNode::MagiskLink);
-        }
     }
 
     // Strip /system prefix to insert correct node
@@ -1327,7 +1343,7 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
         }
 
         // Found a suitable path, done
-        inject(curr, hide_su);
+        inject(curr);
         return;
     }
 
@@ -1336,7 +1352,7 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
         .children()
         .map(|c| c.entry("bin".to_string()).or_insert_with(FsNode::new_dir));
     if let Some(FsNode::Directory { children, .. }) = node {
-        inject(children, hide_su)
+        inject(children)
     }
 }
 
