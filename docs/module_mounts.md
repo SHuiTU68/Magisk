@@ -58,6 +58,49 @@ root 的普通应用/isolated 进程**自动执行运行时卸载：
 mountinfo 本身没有 `/adb/modules` root 字段，且不受 `revert_unmount()` 影响，因此在
 DenyList 应用里也保持可见，保证主题和字体正常。
 
+### 4. `/apex` 模块 bind 的自动清理
+
+Duck Detector 报告的 `ROOT_MOUNT_EXPOSURE` 来自模块（如 `zygisk_lsposed`）在
+`/apex/com.android.art/bin/dex2oat64` 上建立的 bind mount：其 `root` 为
+`/adb/modules/zygisk_lsposed/bin/dex2oat64`。Android 17 的 `zygote_next` 原生
+isolated 服务沿用 init 的挂载命名空间，不经过 Zygisk 的 `unshare` hook，因此：
+
+- `native/src/core/module.rs` 的 `unexpose_apex_module_mounts()` 在 post-fs-data 与
+  late_start 模块脚本执行完毕后，卸载 `root` 以 `/adb/modules` 开头且 `target` 位于
+  `/apex/` 下的 bind mount（共享传播时同时从 init 命名空间移除）。
+- `native/src/core/mount.rs` 的 `revert_unmount()` 对非特权应用命名空间同样无条件卸载
+  这类 `/apex` 模块 bind，不影响 `/system`、`/vendor` 等目录下的字体/主题模块挂载。
+
+### 5. 自定义隐藏路径（hide_paths）
+
+数据库版本升至 14，新增 `hide_paths(path TEXT PRIMARY KEY)` 表。挂载记录的 `root` 或
+`target` 以任一隐藏路径为前缀时，会在所有非特权应用命名空间中卸载：
+
+```sh
+magisk --hide-path ls
+magisk --hide-path add /adb/modules
+magisk --hide-path rm /adb/modules
+magisk --hide-path clear
+```
+
+路径由 `magiskd` 通过 Zygisk `GetInfo` 通道下发到 `hook.cpp` 的 `unshare` hook，
+DenyList / logcat 路径则直接读取；App「实验性设置」页提供图形化管理。修改后对新启动的
+应用进程生效。
+
+### 6. su 迁移至安全位置（su_hidden）
+
+```sh
+magisk --su-hidden on|off|status
+```
+
+默认关闭。开启后（重启生效）：
+
+- `inject_magisk_bins()` 不再把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录；
+- `apply_su_hidden()` 移除 Magisk tmpfs 根目录的 `su` 软链，改在每次启动随机命名的内部
+  目录中创建 `su -> ../magisk`；
+- `magisk su` 仍可用；依赖 `su` 命令的第三方应用会失去入口，可通过 ADB 执行
+  `magisk --su-hidden off` 恢复。
+
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的
 > 无挂载路径重定向需要内核模块或 LSM 改造。

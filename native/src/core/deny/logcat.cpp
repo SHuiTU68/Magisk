@@ -147,10 +147,13 @@ static void process_main_buffer(struct log_msg *msg) {
     entry.tagLen--;
     auto tag = string_view(entry.tag, entry.tagLen);
     auto revert = [](int pid, const char *name, int uid) {
+        // Query the DB in the daemon before forking; the child only inherits
+        // the resulting string and must not touch the parent's SQLite handle.
+        auto hide_paths = get_hide_paths_rs();
         kill(pid, SIGSTOP);
         if (fork_dont_care() == 0) {
             LOGI("logcat: revert [%s] PID=[%d] UID=[%d]\n", name, pid, uid);
-            revert_unmount(pid);
+            revert_unmount(pid, hide_paths);
             kill(pid, SIGCONT);
             _exit(0);
         }
@@ -216,6 +219,7 @@ static void process_events_buffer(struct log_msg *msg) {
         if ((denylist_enforced && is_deny_target(am_proc_start->uid.data, proc)) ||
             should_hide_runtime(am_proc_start->uid.data, proc)) {
             int pid = am_proc_start->pid.data;
+            auto hide_paths = get_hide_paths_rs();
             if (fork_dont_care() == 0) {
                 int ppid = parse_ppid(pid);
                 auto it = zygote_map.find(ppid);
@@ -251,7 +255,7 @@ static void process_events_buffer(struct log_msg *msg) {
 
                 LOGI("logcat: revert [%.*s] PID=[%d] UID=[%d]\n",
                      (int) proc.length(), proc.data(), pid, am_proc_start->uid.data);
-                revert_unmount(pid);
+                revert_unmount(pid, hide_paths);
                 _exit(0);
             }
         } else {

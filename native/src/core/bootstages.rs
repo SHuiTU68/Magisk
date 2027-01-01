@@ -160,6 +160,10 @@ impl MagiskD {
         let avc_spoof_enabled = self.get_db_setting(DbEntryKey::AvcSpoof) != 0;
         crate::kmod::apply_avc_spoof(avc_spoof_enabled);
 
+        // When su_hidden is enabled, relocate the su applet out of the
+        // Magisk tmpfs root so it is not visible at classic paths.
+        crate::module::apply_su_hidden(self.get_db_setting(DbEntryKey::SuHidden) != 0);
+
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(
             self.get_db_setting(DbEntryKey::ZygiskConfig) != 0,
@@ -169,6 +173,7 @@ impl MagiskD {
         self.handle_modules();
         clean_mounts();
         crate::module::sanitize_exposed_mounts();
+        crate::module::unexpose_apex_module_mounts();
 
         false
     }
@@ -182,6 +187,7 @@ impl MagiskD {
             exec_module_scripts(cstr!("service"), module_list);
         }
         crate::module::sanitize_exposed_mounts();
+        crate::module::unexpose_apex_module_mounts();
     }
 
     fn boot_complete(&self) {

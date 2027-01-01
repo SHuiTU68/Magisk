@@ -232,6 +232,11 @@ int ZygiskContext::get_module_info(int uid, rust::Vec<int> &fds) {
         write_any<bool>(fd, false);
 #endif
         xxread(fd, &info_flags, sizeof(info_flags));
+        // Fetch the user-configured hide-path list for revert_unmount
+        string hide_paths;
+        if (read_string(fd, hide_paths)) {
+            store_hide_paths(std::move(hide_paths));
+        }
         if (zygisk_should_load_module(info_flags)) {
             fds = recv_fds(fd);
         }

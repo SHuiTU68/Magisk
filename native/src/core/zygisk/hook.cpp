@@ -104,6 +104,10 @@ struct HookContext : JniHookDefinitions {
     const NativeBridgeRuntimeCallbacks *runtime_callbacks = nullptr;
     void *self_handle = nullptr;
     bool should_unmap = false;
+    // Mount paths that the user asked to hide from unprivileged app
+    // namespaces. Fetched from magiskd together with the process info flags
+    // on every specialization, applied by revert_unmount in the unshare hook.
+    string hide_paths;
     // Guards against hooking the zygote JNI methods more than once. On lazy-native-bridge
     // devices both the post_native_bridge_load path and the strdup("ZygoteInit") trigger can
     // fire; a second pass corrupts the JNI registration (nulls fnPtrs) and unregisters
@@ -137,6 +141,11 @@ private:
 ZygiskContext *g_ctx;
 static HookContext *g_hook;
 
+void store_hide_paths(string paths) {
+    if (g_hook)
+        g_hook->hide_paths = std::move(paths);
+}
+
 static JniHookDefinitions *get_defs() {
     return g_hook;
 }
@@ -168,7 +177,7 @@ DCL_HOOK_FUNC(static int, unshare, int flags) {
     int res = old_unshare(flags);
     if (g_ctx && (flags & CLONE_NEWNS) != 0 && res == 0) {
         if (g_ctx->flags & DO_REVERT_UNMOUNT) {
-            revert_unmount();
+            revert_unmount(-1, g_hook ? rust::Str(g_hook->hide_paths) : rust::Str());
         }
         // Restore errno back to 0
         errno = 0;

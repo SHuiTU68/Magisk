@@ -28,7 +28,7 @@ Actions:
 
 void denylist_handler(int client) {
     if (client < 0) {
-        revert_unmount();
+        revert_unmount(-1, get_hide_paths_rs());
         return;
     }
 
@@ -89,7 +89,7 @@ int denylist_cli(rust::Vec<rust::String> &args) {
     else if (argv[0] == "exec"sv && argc > 1) {
         xunshare(CLONE_NEWNS);
         xmount(nullptr, "/", nullptr, MS_PRIVATE | MS_REC, nullptr);
-        revert_unmount();
+        revert_unmount(-1, get_hide_paths_rs());
         execvp(argv[1], (char **) argv.data() + 1);
         exit(1);
     } else {

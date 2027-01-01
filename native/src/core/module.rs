@@ -1,7 +1,7 @@
 use crate::consts::{MODULEROOT, MODULEUPGRADE, intl_path};
 use crate::daemon::MagiskD;
 use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
-use crate::mount::setup_module_mount;
+use crate::mount::{is_revealing_module_mount, setup_module_mount};
 use crate::resetprop::load_prop_file;
 use base::{
     DirEntry, Directory, FsPathBuilder, LoggedResult, MountInfo, OsResult, ResultExt,
@@ -999,6 +999,56 @@ fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
     }
 }
 
+// Move the `su` applet out of the Magisk tmpfs root when the su_hidden
+// setting is enabled: the public /sbin/su (or /debug_ramdisk/su) symlink is
+// removed and re-created inside the randomized internal directory (0711,
+// random per-boot name), so classic detection paths stop resolving while su
+// stays reachable via <magisk_tmp>/.<random>/su. Called from post-fs-data.
+pub fn apply_su_hidden(enable: bool) {
+    let tmp = get_magisk_tmp();
+    if tmp.is_empty() {
+        return;
+    }
+
+    let mut su_buf = cstr::buf::default();
+    let su_link = su_buf.append_path(tmp).append_path("su");
+    let mut intl_buf = cstr::buf::default();
+    let intl_su = intl_buf.append_path(tmp).append_path(intl_path("su"));
+    let _ = || -> LoggedResult<()> {
+        if enable {
+            su_link.remove().ok();
+            if !intl_su.exists() {
+                intl_su.create_symlink_to(cstr!("../magisk"))?;
+            }
+            info!("su_hidden: su applet moved into internal directory");
+        } else {
+            intl_su.remove().ok();
+            if !su_link.exists() {
+                su_link.create_symlink_to(cstr!("./magisk"))?;
+            }
+        }
+        Ok(())
+    }();
+}
+
+/// Remove module bind mounts into /apex from the daemon's mount namespace
+/// after module scripts have finished. Android 17+ zygote_next isolated native
+/// services inherit the init-managed mount namespace instead of the app
+/// namespace, so the Zygisk unshare hook never runs for them; unmounting here
+/// (while propagation is shared) also removes the root=/adb/modules/...
+/// records from those isolated namespaces.
+pub fn unexpose_apex_module_mounts() {
+    let mounts = parse_mount_info("self");
+    for mount in mounts.iter().filter(|m| is_revealing_module_mount(m)) {
+        let target = Utf8CString::from(mount.target.clone());
+        if target.unmount().is_ok() {
+            info!("mount: unexposed apex module bind at {}", mount.target);
+        } else {
+            warn!("mount: failed to unexpose apex module bind at {}", mount.target);
+        }
+    }
+}
+
 pub fn sanitize_exposed_mounts() {
     let mounts = parse_mount_info("self");
     let exposed: Vec<&MountInfo> = mounts
@@ -1150,8 +1200,19 @@ fn get_path_env() -> String {
         .unwrap_or_default()
 }
 
+// Whether the "su_hidden" setting is enabled. When enabled, su is no longer
+// injected into PATH directories (/system/bin/su and friends) and the su
+// applet is moved out of the Magisk tmpfs root (see apply_su_hidden).
+fn su_hidden_enabled() -> bool {
+    crate::daemon::MAGISKD
+        .get()
+        .map(|d| d.get_db_setting(crate::ffi::DbEntryKey::SuHidden) != 0)
+        .unwrap_or(false)
+}
+
 fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
-    fn inject(children: &mut FsNodeMap) {
+    let hide_su = su_hidden_enabled();
+    fn inject(children: &mut FsNodeMap, hide_su: bool) {
         let mut path = cstr::buf::default().join_path(get_magisk_tmp());
 
         // Inject binaries
@@ -1174,10 +1235,13 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
             },
         );
 
-        // Inject applet symlinks
-        children.insert("su".to_string(), FsNode::MagiskLink);
+        // Inject applet symlinks. su is skipped when the su_hidden setting is
+        // enabled so no su file is mounted into PATH directories.
         children.insert("resetprop".to_string(), FsNode::MagiskLink);
         children.insert("supolicy".to_string(), FsNode::MagiskLink);
+        if !hide_su {
+            children.insert("su".to_string(), FsNode::MagiskLink);
+        }
     }
 
     // Strip /system prefix to insert correct node
@@ -1263,7 +1327,7 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
         }
 
         // Found a suitable path, done
-        inject(curr);
+        inject(curr, hide_su);
         return;
     }
 
@@ -1272,7 +1336,7 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
         .children()
         .map(|c| c.entry("bin".to_string()).or_insert_with(FsNode::new_dir));
     if let Some(FsNode::Directory { children, .. }) = node {
-        inject(children)
+        inject(children, hide_su)
     }
 }
 

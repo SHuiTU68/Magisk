@@ -15,7 +15,7 @@ use daemon::{MagiskD, connect_daemon_for_cxx};
 use logging::{android_logging, zygisk_close_logd, zygisk_get_logd, zygisk_logging};
 use kmod::load_ko_applet_main;
 use magisk::magisk_main;
-use mount::revert_unmount;
+use mount::{get_hide_paths_rs, revert_unmount};
 use resetprop::{get_prop, resetprop_main};
 use selinux::{lgetfilecon, setfilecon};
 use socket::{recv_fd, recv_fds, send_fd};
@@ -101,6 +101,7 @@ pub mod ffi {
         ZygiskConfig,
         BootloopCount,
         AvcSpoof,
+        SuHidden,
     }
 
     #[repr(i32)]
@@ -209,7 +210,8 @@ pub mod ffi {
         fn zygisk_logging();
         fn zygisk_close_logd();
         fn zygisk_get_logd() -> i32;
-        fn revert_unmount(pid: i32);
+        fn revert_unmount(pid: i32, hide_paths: &str);
+        fn get_hide_paths_rs() -> String;
         fn zygisk_should_load_module(flags: u32) -> bool;
         fn send_fd(socket: i32, fd: i32) -> bool;
         fn recv_fd(socket: i32) -> i32;

@@ -287,20 +287,65 @@ fn is_magisk_mount(info: &MountInfo) -> bool {
     false
 }
 
-// Decide which mounts must be removed from a denylisted app's mount
+// Mounts whose root field starts with /adb/modules and which are bound into
+// /apex reveal the source module path in /proc/self/mountinfo (e.g. an
+// isolated process spawned from an app zygote sees
+// root=/adb/modules/zygisk_lsposed/bin/dex2oat64). These binds are runtime
+// details of the installing module (such as LSPosed replacing dex2oat) and
+// are never needed inside unprivileged app namespaces, so they are unmounted
+// unconditionally. Module content mounts under /system, /vendor, ... (fonts,
+// theme overlays) are untouched so they keep working.
+pub(crate) fn is_revealing_module_mount(info: &MountInfo) -> bool {
+    info.root.starts_with("/adb/modules") && info.target.starts_with("/apex/")
+}
+
+fn is_under_any(path: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|p| !p.is_empty() && is_under(path, p))
+}
+
+fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
+    if hide_paths.is_empty() {
+        return false;
+    }
+    // A hidden path matches either the mount root or the mount target, so the
+    // user can hide both "physical" sources (e.g. /adb/modules) and overlay
+    // targets (e.g. /system/fonts).
+    is_under_any(info.root.as_str(), hide_paths) || is_under_any(info.target.as_str(), hide_paths)
+}
+
+// Decide which mounts must be removed from an unprivileged app's mount
 // namespace. Only Magisk's own runtime mounts (the Magisk tmpfs itself and
 // the injected su/magisk/resetprop/zygisk libraries under runtime dirs) are
 // removed. Module content mounts - fonts, theme overlays, configs, and the
 // read-only OverlayFS views created in module.rs - are left completely
-// untouched so fonts and theme modules keep working inside denylisted apps.
-fn should_unmount_mount(info: &MountInfo, magisk_tmp: &str) -> bool {
+// untouched so fonts and theme modules keep working inside denylisted apps,
+// unless the user explicitly hides them via the hide_paths setting.
+fn should_unmount_mount(info: &MountInfo, magisk_tmp: &str, hide_paths: &[&str]) -> bool {
     if !magisk_tmp.is_empty() && is_under(&info.target, magisk_tmp) {
+        return true;
+    }
+    if is_revealing_module_mount(info) || is_hidden_path(info, hide_paths) {
         return true;
     }
     is_magisk_runtime_dir(&info.target) && is_magisk_mount(info)
 }
 
-pub fn revert_unmount(pid: i32) {
+// Newline-joined hide path list for C++ callers living in the daemon (or any
+// other root process) that cannot query the database themselves.
+pub fn get_hide_paths_rs() -> String {
+    crate::daemon::MAGISKD
+        .get()
+        .map(|d| d.get_hide_paths_str())
+        .unwrap_or_default()
+}
+
+pub fn revert_unmount(pid: i32, hide_paths: &str) {
+    let hide_paths: Vec<&str> = hide_paths
+        .lines()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+
     if pid > 0 {
         if switch_mnt_ns(pid) != 0 {
             return;
@@ -316,7 +361,7 @@ pub fn revert_unmount(pid: i32) {
     // other mount (module content, overlays, mirror mounts) in place so
     // themes/fonts keep working in denylisted apps.
     for info in parse_mount_info("self") {
-        if should_unmount_mount(&info, magisk_tmp) {
+        if should_unmount_mount(&info, magisk_tmp, &hide_paths) {
             targets.push(info.target);
         } else if is_magisk_mount(&info) {
             debug!("denylist: keeping module mount ({})", info.target);

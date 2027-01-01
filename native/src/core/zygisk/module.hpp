@@ -121,6 +121,9 @@ struct module_abi_v1 {
     void (*postServerSpecialize)(void *, const void *);
 };
 
+// Defined in hook.cpp: updates the hide-path list used by the unshare hook.
+void store_hide_paths(std::string paths);
+
 // Assert the flag values to be the same as the public API
 static_assert(+ZygiskStateFlags::ProcessGrantedRoot == zygisk::StateFlag::PROCESS_GRANTED_ROOT);
 static_assert(+ZygiskStateFlags::ProcessOnDenyList == zygisk::StateFlag::PROCESS_ON_DENYLIST);

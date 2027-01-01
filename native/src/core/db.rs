@@ -88,6 +88,7 @@ impl DbEntryKey {
             DbEntryKey::ZygiskConfig => "zygisk",
             DbEntryKey::BootloopCount => "bootloop",
             DbEntryKey::AvcSpoof => "avc_spoof",
+            DbEntryKey::SuHidden => "su_hidden",
             _ => "",
         }
     }
@@ -244,6 +245,7 @@ impl MagiskD {
             DbEntryKey::ZygiskConfig => self.is_emulator as i32,
             DbEntryKey::BootloopCount => 0,
             DbEntryKey::AvcSpoof => -1,
+            DbEntryKey::SuHidden => 0,
             _ => -1,
         };
         let mut func = |_: &[String], values: &DbValues| {
@@ -271,6 +273,26 @@ impl MagiskD {
             cfg.multiuser_mode = MultiuserMode::User;
         }
         Ok(cfg)
+    }
+
+    // ---- hide_paths (mount paths hidden from unprivileged app namespaces) ----
+
+    pub fn get_hide_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        let mut func = |_: &[String], values: &DbValues| {
+            paths.push(values.get_text(0).to_string());
+        };
+        self.db_exec_with_rows("SELECT path FROM hide_paths ORDER BY path", &[], &mut func)
+            .sql_result()
+            .log()
+            .ok();
+        paths
+    }
+
+    /// Newline-joined hide paths, consumed by C++ (zygisk / denylist callers)
+    /// that cannot access the database themselves.
+    pub fn get_hide_paths_str(&self) -> String {
+        self.get_hide_paths().join("\n")
     }
 
     pub fn db_exec_for_cli(&self, mut file: UnixStream) -> LoggedResult<()> {

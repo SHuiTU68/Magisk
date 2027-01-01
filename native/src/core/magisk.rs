@@ -30,6 +30,9 @@ Options:
    load --list               list loaded and available kernel modules
    load --unload MODULE      unload a loaded kernel module
    --avc-spoof on|off|status toggle AVC log spoofing (avc_spoof.ko)
+   --hide-path ls|add|rm|clear
+                             manage mount paths hidden from app namespaces
+   --su-hidden on|off|status migrate su out of PATH directories
 
 Advanced Options (Internal APIs):
    --daemon                  manually start magisk daemon
@@ -83,6 +86,8 @@ enum MagiskAction {
     LoadKo(LoadKo),
     LoadCmd(LoadCmd),
     AvcSpoof(AvcSpoof),
+    HidePath(HidePath),
+    SuHidden(SuHidden),
     PreInitDevice(PreInitDevice),
 }
 
@@ -214,6 +219,22 @@ struct AvcSpoof {
 }
 
 #[derive(FromArgs)]
+#[argh(subcommand, name = "--hide-path")]
+struct HidePath {
+    #[argh(positional)]
+    action: String,
+    #[argh(positional)]
+    path: Option<String>,
+}
+
+#[derive(FromArgs)]
+#[argh(subcommand, name = "--su-hidden")]
+struct SuHidden {
+    #[argh(positional)]
+    action: String,
+}
+
+#[derive(FromArgs)]
 #[argh(subcommand, name = "--preinit-device")]
 struct PreInitDevice {}
 
@@ -329,6 +350,12 @@ impl MagiskAction {
             AvcSpoof(self::AvcSpoof { action }) => {
                 return Ok(avc_spoof_cli(&action));
             }
+            HidePath(self::HidePath { action, path }) => {
+                return Ok(hide_path_cli(&action, path.as_deref()));
+            }
+            SuHidden(self::SuHidden { action }) => {
+                return Ok(su_hidden_cli(&action));
+            }
             PreInitDevice(_) => {
                 let name = find_preinit_device();
                 if name.is_empty() {
@@ -403,6 +430,157 @@ fn avc_spoof_cli(action: &str) -> i32 {
         }
         _ => {
             eprintln!("Usage: magisk --avc-spoof on|off|status");
+            1
+        }
+    }
+}
+
+// Normalizes a user supplied path into a canonical prefix for hide_paths:
+// trims whitespace, strips a trailing slash, and requires an absolute path.
+fn normalize_hide_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    if !path.starts_with('/') {
+        return None;
+    }
+    let trimmed = path.trim_end_matches('/');
+    let trimmed = if trimmed.is_empty() { "/" } else { trimmed };
+    Some(trimmed.to_string())
+}
+
+fn hide_path_cli(action: &str, path: Option<&str>) -> i32 {
+    match action {
+        "ls" | "list" => {
+            let sql = "SELECT path FROM hide_paths ORDER BY path".to_string();
+            match db_exec_sql(&sql) {
+                Ok(lines) => {
+                    if lines.is_empty() {
+                        println!("(no hidden paths)");
+                    } else {
+                        for line in lines {
+                            // Output format is "path=path"
+                            match line.split_once('=') {
+                                Some((_, v)) => println!("{v}"),
+                                None => println!("{line}"),
+                            }
+                        }
+                    }
+                    0
+                }
+                Err(_) => {
+                    eprintln!("hide-path: failed to query magisk.db");
+                    1
+                }
+            }
+        }
+        "add" => {
+            let Some(path) = path else {
+                eprintln!("Usage: magisk --hide-path add PATH");
+                return 1;
+            };
+            let Some(path) = normalize_hide_path(path) else {
+                eprintln!("hide-path: path must be absolute, e.g. /adb/modules/zygisk_lsposed");
+                return 1;
+            };
+            let sql = format!(
+                "INSERT OR REPLACE INTO hide_paths (path) VALUES('{}')",
+                path.replace('\'', "''")
+            );
+            match db_exec_sql(&sql) {
+                Ok(_) => {
+                    println!("hide-path: added {path} (applies to newly forked app processes)");
+                    0
+                }
+                Err(_) => {
+                    eprintln!("hide-path: failed to add {path}");
+                    1
+                }
+            }
+        }
+        "rm" | "remove" => {
+            let Some(path) = path else {
+                eprintln!("Usage: magisk --hide-path rm PATH");
+                return 1;
+            };
+            let Some(path) = normalize_hide_path(path) else {
+                eprintln!("hide-path: path must be absolute");
+                return 1;
+            };
+            let sql = format!(
+                "DELETE FROM hide_paths WHERE path='{}'",
+                path.replace('\'', "''")
+            );
+            match db_exec_sql(&sql) {
+                Ok(_) => {
+                    println!("hide-path: removed {path}");
+                    0
+                }
+                Err(_) => {
+                    eprintln!("hide-path: failed to remove {path}");
+                    1
+                }
+            }
+        }
+        "clear" => {
+            match db_exec_sql("DELETE FROM hide_paths") {
+                Ok(_) => {
+                    println!("hide-path: cleared all hidden paths");
+                    0
+                }
+                Err(_) => {
+                    eprintln!("hide-path: failed to clear");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("Usage: magisk --hide-path ls|add PATH|rm PATH|clear");
+            1
+        }
+    }
+}
+
+fn su_hidden_cli(action: &str) -> i32 {
+    match action {
+        "on" | "off" => {
+            let enable = action == "on";
+            let sql = format!(
+                "INSERT OR REPLACE INTO settings (key,value) VALUES('su_hidden',{})",
+                enable as i32
+            );
+            match db_exec_sql(&sql) {
+                Ok(_) => {
+                    if enable {
+                        println!("su-hidden: enabled for next boot");
+                        println!("su will be removed from PATH directories (/system/bin/su, ...)");
+                        println!("and moved into the randomized Magisk internal directory.");
+                        println!("Use 'magisk su' or <magisk_tmp>/.magisk/su afterwards.");
+                        println!("WARNING: apps relying on the 'su' command will lose root access.");
+                    } else {
+                        println!("su-hidden: disabled for next boot (su returns to PATH)");
+                    }
+                    0
+                }
+                Err(_) => {
+                    eprintln!("su-hidden: failed to save setting");
+                    1
+                }
+            }
+        }
+        "status" => {
+            match db_exec_sql("SELECT value FROM settings WHERE key='su_hidden'") {
+                Ok(lines) => {
+                    let enabled = lines.iter().any(|l| l.ends_with("=1"));
+                    println!("{}", if enabled { "enabled" } else { "disabled" });
+                    0
+                }
+                Err(_) => {
+                    eprintln!("su-hidden: failed to query setting");
+                    1
+                }
+            }
+        }
+        _ => {
+            eprintln!("Usage: magisk --su-hidden on|off|status");
             1
         }
     }

@@ -156,6 +156,16 @@
     <string name="settings_denylist_config_summary">选择加入排除列表的进程</string>
     <string name="settings_avc_spoof">AVC 日志伪装</string>
     <string name="settings_avc_spoof_summary">将 Magisk 域的 SELinux 拒绝日志伪装为普通应用（priv_app），默认开启</string>
+    <string name="settings_su_hidden">迁移 su 至安全位置</string>
+    <string name="settings_su_hidden_summary">将 su 从 PATH 目录（/system/bin/su 等）移除，并移入随机化的 Magisk 内部目录。注意：依赖 su 命令的应用（包括本管理器）将失去 root 入口；可通过 ADB 执行 \"magisk --su-hidden off\" 恢复。</string>
+    <string name="settings_hide_paths">隐藏挂载路径</string>
+    <string name="settings_hide_paths_summary">挂载记录的 root 或目标以这些路径开头时，会在所有非特权应用命名空间中被卸载，例如 /adb/modules 可隐藏模块痕迹</string>
+    <string name="settings_hide_paths_empty">尚未配置隐藏路径</string>
+    <string name="settings_hide_paths_add">添加隐藏路径</string>
+    <string name="settings_hide_paths_add_hint">绝对路径前缀，例如 /adb/modules</string>
+    <string name="settings_hide_paths_add_failed">路径无效：必须是绝对路径</string>
+    <string name="settings_hide_paths_failed">更新隐藏路径失败</string>
+    <string name="settings_hide">隐藏</string>
     <string name="settings_hosts_title">Systemless hosts</string>
     <string name="settings_hosts_summary">为广告屏蔽应用提供 Systemless hosts 支持</string>
     <string name="settings_hosts_toast">已添加 systemless hosts 模块</string>

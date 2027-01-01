@@ -4,7 +4,7 @@ use crate::ffi::{
     ZygiskRequest, ZygiskStateFlags, fork_dont_care, get_magisk_tmp, update_deny_flags,
 };
 use crate::resetprop::{get_prop, set_prop};
-use crate::socket::{IpcRead, UnixSocketExt};
+use crate::socket::{IpcRead, IpcWrite, UnixSocketExt};
 use base::libc::STDOUT_FILENO;
 use base::{
     Directory, FsPathBuilder, LoggedResult, ResultExt, Utf8CStr, WriteExt, cstr, libc, log_err,
@@ -207,6 +207,9 @@ impl MagiskD {
 
         // First send flags
         client.write_pod(&flags)?;
+
+        // Then the hide-path list consumed by the zygisk unshare hook
+        client.write_encodable(&self.get_hide_paths_str())?;
 
         // Next send modules
         if zygisk_should_load_module(flags)
