@@ -122,11 +122,23 @@ Magisk 只能负责「把 ko 交给内核」，能否加载由内核决定：
 `kernelpatch.ko` 必须由用户自行按设备内核 / KMI 编译（或取用 KPatch-Next-EXP 对应 KMI 的 Release
 产物），并满足内核模块签名与 `CONFIG_MODULES` 要求；LKM 目前仅支持 arm64。
 
-内置 LKM 是针对各 KMI 的某个 LTS 版本构建的（例如 `android15-6.6_kernelpatch.ko` 的 vermagic 为
-`6.6.127-...`），而设备内核可能是同一 KMI 的其他小版本（如 `6.6.118-WanAnH-...`）。因此加载器在
-首次 `finit_module(..., flags=0)` 返回 `ENOEXEC` / `EKEYREJECTED` 时，会自动带
-`MODULE_INIT_IGNORE_VERMAGIC | MODULE_INIT_IGNORE_MODVERSIONS` 重试，跳过 vermagic 与符号 CRC 校验。
-若内核开启了强制模块签名（`CONFIG_MODULE_SIG_FORCE`），仍然无法加载未签名模块。
+### 强制加载（KernelSU / APatch 风格）
+
+类似 KernelSU / APatch 的 `insmod`，Magisk 的 ko 加载器（`magisk load`、开机自动加载、KernelPatch
+候选加载都共用）在普通 `finit_module` 失败后按如下规则强制加载：
+
+1. 解析模块 ELF `.modinfo` 里的 `vermagic`，取出模块构建时的内核 `major.minor`；
+2. **仅当它与当前运行内核的 `major.minor` 相同**（例如同为 `6.6`）才允许强制加载，否则直接报错
+   `module built for X.Y, running kernel A.B`；
+3. 用 `/proc/kallsyms` 解析模块的未定义符号（包括未导出的内核符号），把 ELF 符号表中对应条目的
+   地址写入并改成 `SHN_ABS`；
+4. 将改写后的模块写入 `/data/adb/magisk/.force-load-*.ko` 临时文件，以
+   `MODULE_INIT_IGNORE_VERMAGIC | MODULE_INIT_IGNORE_MODVERSIONS` 交给 `finit_module`，
+   跳过 vermagic 与符号 CRC 校验；加载完成后删除临时文件。
+
+因此像 `android15-6.6_kernelpatch.ko`（vermagic `6.6.127-...`）可以在 `6.6.118-WanAnH-...`
+内核上加载，也能解析 `kallsyms_lookup_name` 等未导出符号。若内核开启了强制模块签名
+（`CONFIG_MODULE_SIG_FORCE`），仍然无法加载未签名模块。
 
 加载失败原因会记录到 `/data/adb/magisk/kp-next/.lkm_error`，并在 `magisk --kp-lkm status`
 的 `error:` 行与 App 实验性功能页面中显示。

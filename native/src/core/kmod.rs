@@ -25,8 +25,13 @@
 //! `disable` inside `kernel/` disables loading for that module.
 //!
 //! Note that loading kernel modules is subject to kernel restrictions:
-//! the kernel must be built with `CONFIG_MODULES`, module signing / version
-//! magic / modversions must match, and the caller needs `CAP_SYS_MODULE`.
+//! the kernel must be built with `CONFIG_MODULES`, module signing may be
+//! enforced, and the caller needs `CAP_SYS_MODULE`. When a module was built
+//! for the same kernel major.minor but a different minor release, the loader
+//! follows the KernelSU/APatch approach: undefined symbols are bound against
+//! `/proc/kallsyms`, and the module is loaded with `finit_module` ignoring
+//! vermagic and modversions; modules built for a different major.minor are
+//! rejected.
 //!
 //! # KernelPatch LKM support
 //!
@@ -186,28 +191,280 @@ fn finit_module_call(
     }
 }
 
-fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
-    match finit_module_call(path, params, 0) {
-        Ok(outcome) => Ok(outcome),
-        // Stock module loading rejects modules whose vermagic/CRC differs from
-        // the running kernel. Built-in KernelPatch LKM variants are compiled
-        // for a GKI KMI with one particular LTS version, so retry with the
-        // kernel's force-load flags before giving up.
-        Err((Some(code), msg))
-            if matches!(code, libc::ENOEXEC | libc::EKEYREJECTED) =>
-        {
-            match finit_module_call(path, params, MODULE_INIT_FORCE_FLAGS) {
-                Ok(outcome) => {
-                    info!(
-                        "{}: loaded with forced vermagic/modversions flags",
-                        path.display()
-                    );
-                    Ok(outcome)
-                }
-                Err((_, forced_msg)) => Err(format!("{msg}; forced load failed: {forced_msg}")),
-            }
+const ELF_MAGIC: [u8; 4] = *b"\x7fELF";
+const SHT_SYMTAB: u32 = 2;
+const SHN_ABS: u16 = 0xfff1;
+
+#[derive(Clone, Copy)]
+struct ElfSection {
+    sh_type: u32,
+    sh_offset: u64,
+    sh_size: u64,
+    sh_link: u32,
+    sh_entsize: u64,
+}
+
+fn read_u16_le(buf: &[u8], off: usize) -> Option<u16> {
+    let b = buf.get(off..off.checked_add(2)?)?;
+    Some(u16::from_le_bytes([b[0], b[1]]))
+}
+
+fn read_u32_le(buf: &[u8], off: usize) -> Option<u32> {
+    let b = buf.get(off..off.checked_add(4)?)?;
+    Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+fn read_u64_le(buf: &[u8], off: usize) -> Option<u64> {
+    let b = buf.get(off..off.checked_add(8)?)?;
+    Some(u64::from_le_bytes([
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+    ]))
+}
+
+fn cstr_from(buf: &[u8], off: usize) -> Option<String> {
+    let rest = buf.get(off..)?;
+    let end = rest.iter().position(|b| *b == 0)?;
+    Some(String::from_utf8_lossy(&rest[..end]).into_owned())
+}
+
+/// Parse the section headers of an ELF64 little-endian relocatable module.
+fn elf_sections(buf: &[u8]) -> Option<Vec<(String, ElfSection)>> {
+    if buf.len() < 64 || buf[..4] != ELF_MAGIC || buf[4] != 2 || buf[5] != 1 {
+        return None;
+    }
+    let shoff = usize::try_from(read_u64_le(buf, 0x28)?).ok()?;
+    let shentsize = usize::from(read_u16_le(buf, 0x3a)?);
+    let shnum = usize::from(read_u16_le(buf, 0x3c)?);
+    let shstrndx = usize::from(read_u16_le(buf, 0x3e)?);
+    if shentsize < 64 || shnum == 0 || shstrndx >= shnum {
+        return None;
+    }
+    let read_section = |idx: usize| -> Option<ElfSection> {
+        let base = shoff.checked_add(idx.checked_mul(shentsize)?)?;
+        if base.checked_add(64)? > buf.len() {
+            return None;
         }
-        Err((_, msg)) => Err(msg),
+        Some(ElfSection {
+            sh_type: read_u32_le(buf, base + 4)?,
+            sh_offset: read_u64_le(buf, base + 0x18)?,
+            sh_size: read_u64_le(buf, base + 0x20)?,
+            sh_link: read_u32_le(buf, base + 0x28)?,
+            sh_entsize: read_u64_le(buf, base + 0x38)?,
+        })
+    };
+    let shstr = read_section(shstrndx)?;
+    let str_off = usize::try_from(shstr.sh_offset).ok()?;
+    let str_size = usize::try_from(shstr.sh_size).ok()?;
+    let strtab = buf.get(str_off..str_off.checked_add(str_size)?)?;
+    let mut sections = Vec::with_capacity(shnum);
+    for i in 0..shnum {
+        let base = shoff.checked_add(i.checked_mul(shentsize)?)?;
+        let name_off = read_u32_le(buf, base)? as usize;
+        let name = cstr_from(strtab, name_off).unwrap_or_default();
+        sections.push((name, read_section(i)?));
+    }
+    Some(sections)
+}
+
+fn module_vermagic(buf: &[u8]) -> Option<String> {
+    let sections = elf_sections(buf)?;
+    let (_, modinfo) = sections.iter().find(|(name, _)| name == ".modinfo")?;
+    let off = usize::try_from(modinfo.sh_offset).ok()?;
+    let size = usize::try_from(modinfo.sh_size).ok()?;
+    let data = buf.get(off..off.checked_add(size)?)?;
+    for entry in data.split(|b| *b == 0) {
+        if entry.starts_with(b"vermagic=") {
+            return Some(
+                String::from_utf8_lossy(&entry[b"vermagic=".len()..])
+                    .trim()
+                    .to_string(),
+            );
+        }
+    }
+    None
+}
+
+/// Resolve the given symbol names against `/proc/kallsyms`.
+fn kallsyms_addresses(
+    names: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<String, u64> {
+    let mut map = std::collections::HashMap::new();
+    let Ok(content) = fs::read_to_string("/proc/kallsyms") else {
+        return map;
+    };
+    for line in content.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(addr), Some(_kind), Some(name)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        if !names.contains(name) || map.contains_key(name) {
+            continue;
+        }
+        let Ok(addr) = u64::from_str_radix(addr, 16) else {
+            continue;
+        };
+        if addr != 0 {
+            map.insert(name.to_string(), addr);
+        }
+    }
+    map
+}
+
+/// Bind undefined module symbols to kernel addresses from `/proc/kallsyms`
+/// by marking them `SHN_ABS`, the same trick KernelSU/APatch use to load
+/// modules that reference non-exported symbols.
+fn bind_undefined_symbols(buf: &[u8]) -> Result<(Vec<u8>, usize, Vec<String>), String> {
+    let sections = elf_sections(buf)
+        .ok_or_else(|| "not a 64-bit little-endian ELF module".to_string())?;
+    let (_, symtab) = sections
+        .iter()
+        .find(|(_, s)| s.sh_type == SHT_SYMTAB)
+        .ok_or_else(|| "module has no symbol table".to_string())?;
+    let strtab_sec = sections
+        .get(symtab.sh_link as usize)
+        .map(|(_, s)| *s)
+        .ok_or_else(|| "module symbol table has no string table".to_string())?;
+    let sym_off = usize::try_from(symtab.sh_offset)
+        .map_err(|_| "symbol table offset overflow".to_string())?;
+    let sym_size = usize::try_from(symtab.sh_size)
+        .map_err(|_| "symbol table size overflow".to_string())?;
+    let entsize = if symtab.sh_entsize == 0 {
+        24
+    } else {
+        usize::try_from(symtab.sh_entsize)
+            .map_err(|_| "symbol entry size overflow".to_string())?
+    };
+    let sym_end = sym_off
+        .checked_add(sym_size)
+        .ok_or_else(|| "symbol table range overflow".to_string())?;
+    if entsize < 24 || sym_end > buf.len() {
+        return Err("invalid module symbol table".to_string());
+    }
+    let str_off = usize::try_from(strtab_sec.sh_offset)
+        .map_err(|_| "string table offset overflow".to_string())?;
+    let str_size = usize::try_from(strtab_sec.sh_size)
+        .map_err(|_| "string table size overflow".to_string())?;
+    let str_end = str_off
+        .checked_add(str_size)
+        .ok_or_else(|| "string table range overflow".to_string())?;
+    let strtab = buf
+        .get(str_off..str_end)
+        .ok_or_else(|| "invalid module string table".to_string())?;
+
+    let mut targets: std::collections::HashMap<String, Vec<usize>> =
+        std::collections::HashMap::new();
+    for i in 1..(sym_size / entsize) {
+        let entry = sym_off + i * entsize;
+        let st_name = read_u32_le(buf, entry)
+            .ok_or_else(|| "truncated module symbol table".to_string())? as usize;
+        let st_shndx = read_u16_le(buf, entry + 6)
+            .ok_or_else(|| "truncated module symbol table".to_string())?;
+        if st_shndx != 0 || st_name == 0 {
+            continue;
+        }
+        let Some(name) = cstr_from(strtab, st_name) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        targets.entry(name).or_default().push(entry);
+    }
+
+    if targets.is_empty() {
+        return Ok((buf.to_vec(), 0, Vec::new()));
+    }
+
+    let names: std::collections::HashSet<String> = targets.keys().cloned().collect();
+    let resolved = kallsyms_addresses(&names);
+
+    let mut out = buf.to_vec();
+    let mut bound = 0usize;
+    let mut unresolved = Vec::new();
+    for (name, entries) in targets {
+        if let Some(&addr) = resolved.get(&name) {
+            for entry in entries {
+                out[entry + 6..entry + 8].copy_from_slice(&SHN_ABS.to_le_bytes());
+                out[entry + 8..entry + 16].copy_from_slice(&addr.to_le_bytes());
+                bound += 1;
+            }
+        } else {
+            unresolved.push(name);
+        }
+    }
+    unresolved.sort();
+    Ok((out, bound, unresolved))
+}
+
+/// Force-load a symbol-bound module image from a temporary file.
+fn try_load_forced(bytes: &[u8], params: &str) -> Result<LoadOutcome, String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tmp = Path::new("/data/adb/magisk").join(format!(
+        ".force-load-{}-{}.ko",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&tmp, bytes).map_err(|e| format!("cannot write temporary module: {e}"))?;
+    let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
+    let result = finit_module_call(&tmp, params, MODULE_INIT_FORCE_FLAGS);
+    let _ = fs::remove_file(&tmp);
+    result.map_err(|(_, msg)| msg)
+}
+
+fn try_load(path: &Path, params: &str) -> Result<LoadOutcome, String> {
+    let (code, first_msg) = match finit_module_call(path, params, 0) {
+        Ok(outcome) => return Ok(outcome),
+        Err((code, msg)) => (code, msg),
+    };
+    if !matches!(code, Some(libc::ENOEXEC) | Some(libc::EKEYREJECTED)) {
+        return Err(first_msg);
+    }
+
+    // Force loading (like KernelSU / APatch) is only allowed when the module
+    // was built for the same kernel major.minor as the running kernel.
+    let bytes = fs::read(path).map_err(|e| format!("open failed: {e}"))?;
+    let vermagic = module_vermagic(&bytes);
+    let module_mm = vermagic.as_deref().and_then(parse_kernel_mm);
+    let current_mm = parse_kernel_mm(&kernel_release());
+    let same_major = matches!((module_mm, current_mm), (Some(a), Some(b)) if a == b);
+    if !same_major {
+        let detail = match (module_mm, current_mm) {
+            (Some((a, b)), Some((c, d))) => format!(
+                "module built for {a}.{b}, running kernel {c}.{d}; force-load requires the same kernel major.minor"
+            ),
+            _ => "module vermagic is missing or unreadable; force-load requires the same kernel major.minor".to_string(),
+        };
+        return Err(format!("{first_msg}; {detail}"));
+    }
+
+    let (bound, bound_count, unresolved) = bind_undefined_symbols(&bytes)?;
+    match try_load_forced(&bound, params) {
+        Ok(outcome) => {
+            info!(
+                "{}: force-loaded (vermagic {}; bound {} symbol(s))",
+                path.display(),
+                vermagic.as_deref().unwrap_or("unknown"),
+                bound_count
+            );
+            Ok(outcome)
+        }
+        Err(e) => {
+            let mut detail = format!("{first_msg}; force-load failed: {e}");
+            if bound_count > 0 {
+                detail.push_str(&format!("; bound {bound_count} symbol(s)"));
+            }
+            if !unresolved.is_empty() {
+                let shown = unresolved.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+                let more = if unresolved.len() > 10 { ", ..." } else { "" };
+                detail.push_str(&format!(
+                    "; unresolved({}): {shown}{more}",
+                    unresolved.len()
+                ));
+            }
+            Err(detail)
+        }
     }
 }
 
@@ -365,7 +622,8 @@ fn record_kpatch_lkm_error(msg: &str) {
     if let Some(parent) = Path::new(KPATCH_LKM_ERROR_FILE).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(KPATCH_LKM_ERROR_FILE, msg.as_bytes());
+    let clipped: String = msg.chars().take(1000).collect();
+    let _ = fs::write(KPATCH_LKM_ERROR_FILE, clipped.as_bytes());
 }
 
 fn clear_kpatch_lkm_error() {

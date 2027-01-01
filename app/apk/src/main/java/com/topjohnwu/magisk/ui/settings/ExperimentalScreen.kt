@@ -108,7 +108,7 @@ fun ExperimentalScreen(
                         append(stringResource(CoreR.string.settings_kpatch_lkm_not_loaded))
                         uiState.kpatchError?.takeIf { it.isNotBlank() }?.let {
                             append('\n')
-                            append(it)
+                            append(if (it.length > 240) it.take(240) + "…" else it)
                         }
                     }
                     uiState.kpatchKpmCount?.let {
