@@ -160,9 +160,10 @@ impl MagiskD {
         let avc_spoof_enabled = self.get_db_setting(DbEntryKey::AvcSpoof) != 0;
         crate::kmod::apply_avc_spoof(avc_spoof_enabled);
 
-        // Default su: ensure the canonical <magisk_tmp>/su link exists and
-        // clean up any relocated su link from earlier builds.
-        crate::module::ensure_su_link();
+        // Secure su is the built-in default: drop the fixed <magisk_tmp>/su
+        // link while keeping a randomized internal entry and PATH su links
+        // compatible with manual superuser authorization.
+        crate::module::setup_secure_su();
 
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(

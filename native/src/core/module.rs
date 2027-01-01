@@ -1,4 +1,4 @@
-use crate::consts::{MODULEROOT, MODULEUPGRADE, intl_path};
+use crate::consts::{MODULEROOT, MODULEUPGRADE, intl_path, intlroot};
 use crate::daemon::MagiskD;
 use crate::ffi::{ModuleInfo, exec_module_scripts, exec_script, get_magisk_tmp};
 use crate::mount::{get_hide_paths_rs, is_exposed_mount, setup_module_mount};
@@ -493,10 +493,12 @@ impl FsNode {
                     path.worker().create_symlink_to(cstr!("./magiskpolicy"))?;
                 } else {
                     // Keep the standard ./magisk relative target so every
-                    // shell environment (including Termux's custom PATH) can
-                    // resolve `su`. Security comes from removing the fixed
-                    // <magisk_tmp>/su link and from revert_unmount() hiding
-                    // runtime su mounts from all ungranted app namespaces.
+                    // app, shell (including Termux) and libsu can resolve `su`
+                    // and go through magiskd's superuser authorization.
+                    // Security comes from removing the fixed <magisk_tmp>/su
+                    // link, the randomized internal entry, UID grant checks
+                    // and revert_unmount() hiding runtime su mounts from
+                    // DenyList apps.
                     module_log!("mklink", path.worker(), "./magisk");
                     path.worker().create_symlink_to(cstr!("./magisk"))?;
                 }
@@ -1390,11 +1392,17 @@ fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
     }
 }
 
-// Default su: maintain the standard `<magisk_tmp>/su -> ./magisk` link so the
-// manager, shells and every app can resolve `su` and be prompted/authorized by
-// magiskd's superuser grant table. Any randomized internal su link left by older
-// builds is removed so there is only one canonical su entry point.
-pub fn ensure_su_link() {
+// Built-in secure su (default and the only mode; there is no toggle):
+//  - Remove the fixed `<magisk_tmp>/su` symlink so classic detection paths
+//    (/sbin/su, /debug_ramdisk/su) never resolve.
+//  - Keep a single su entry inside the per-boot randomized internal directory
+//    (`<magisk_tmp>/<intlroot>/su -> ../magisk`) for internal/ADB callers.
+//  - PATH su entries injected by inject_magisk_bins() use a relative `./magisk`
+//    target, NOT this link, so libsu, Termux, shells and the standard superuser
+//    authorization prompt work for every app. Root access is enforced solely by
+//    magiskd's per-UID superuser grant table; DenyList apps lose the runtime
+//    mount via revert_unmount() and cannot see su at all.
+pub fn setup_secure_su() {
     let tmp = get_magisk_tmp();
     if tmp.is_empty() {
         return;
@@ -1405,12 +1413,17 @@ pub fn ensure_su_link() {
     let mut intl_buf = cstr::buf::default();
     let intl_su = intl_buf.append_path(tmp).append_path(intl_path("su"));
     let _ = || -> LoggedResult<()> {
-        intl_su.remove().ok();
-        if !su_link.exists() {
-            su_link.create_symlink_to(cstr!("./magisk"))?;
+        // Always remove the fixed compatibility link, including any stale
+        // link left by an earlier build.
+        su_link.remove().ok();
+        let intl_dir = Utf8CString::from(format!("{}/{}", tmp.as_str(), intlroot()));
+        intl_dir.mkdirs(0o711).ok();
+        if !intl_su.exists() {
+            intl_su.create_symlink_to(cstr!("../magisk"))?;
         }
         Ok(())
     }();
+    info!("su: secure su active (fixed path removed, randomized internal entry, grant-enforced)");
 }
 
 // Never detach a base system partition in init's namespace, but allow user
@@ -1713,9 +1726,10 @@ fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {
             },
         );
 
-        // Inject applet symlinks. su is always present in PATH so authorized
-        // apps can run `su`; its target is randomized in secure su mode and
-        // the mount is removed from ungranted app namespaces by revert_unmount.
+        // Inject applet symlinks with a relative ./magisk target: PATH su is
+        // independent of the fixed <magisk_tmp>/su path (removed by
+        // setup_secure_su) so the superuser authorization flow works for all
+        // apps; DenyList apps lose this runtime mount via revert_unmount().
         children.insert("su".to_string(), FsNode::MagiskLink);
         children.insert("resetprop".to_string(), FsNode::MagiskLink);
         children.insert("supolicy".to_string(), FsNode::MagiskLink);

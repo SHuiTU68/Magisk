@@ -233,6 +233,7 @@ sqlite3 *open_and_init_db() {
     // 11: remove table `hidelist` and create table `denylist` (same data structure)
     // 12: rebuild table `policies` to drop column `package_name`
     // 13: remove table `strings`
+    // 14: create table `hide_paths`; secure su is built-in with no toggle
 
     if (/* 0, 1, 2, 3, 4, 5, 6 */ ver <= 6) {
         sql_chk_log(create_policy);
@@ -311,6 +312,10 @@ sqlite3 *open_and_init_db() {
         // Set version
         sql_chk_log(sql_exec_impl, db.get(), "PRAGMA user_version=" DB_VERSION_STR);
     }
+
+    // Secure su is always on with no user toggle; drop any legacy setting row
+    // left by older builds so no su_hidden option can linger in the database.
+    sql_chk_log(sql_exec_impl, db.get(), "DELETE FROM settings WHERE key='su_hidden';");
 
     return db.release();
 }

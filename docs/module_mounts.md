@@ -128,13 +128,24 @@ post-fs-data、late_start、boot-complete 及 diag 时执行；App「实验性�
 > 注意：此功能只隐藏 `/proc/self/mountinfo` 中的挂载记录，不会改变 PackageManager 的
 > 包可见性；填写应用数据目录也不会隐藏应用包本身。
 
-### 6. 默认 su
+### 6. 安全 su（默认且唯一，无开关）
 
-已移除「安全 su 模式」开关与 `magisk --su-hidden` 命令，恢复 Magisk 默认 su：
-`ensure_su_link()` 在启动时确保 `<magisk_tmp>/su -> ./magisk` 标准入口存在并清理旧版
-随机化 su 链接；`inject_magisk_bins()` 把 `su` 注入 `/system/bin` 等 PATH 目录。
-所有应用都能看到 `su` 并按超级用户授权表弹窗/授权，管理器与 Termux 等已授权应用
-直接可用；仅 DenyList 中的应用会执行 `revert_unmount()` 卸载运行时挂载。
+「安全 su」不是可切换选项，也没有 `magisk --su-hidden` 命令或数据库开关；旧的
+`su_hidden` 设置行会在数据库打开时自动清除。它在保留 Magisk 手动超级用户授权流程
+（按 UID 查 `policies` 表，未授权调用拒绝/弹窗）的前提下生效：
+
+- `setup_secure_su()` 在 post-fs-data 阶段删除固定的 `<magisk_tmp>/su` 软链，
+  因此 `/sbin/su`、`/debug_ramdisk/su` 等经典检测路径不再存在；仅在每次启动随机命名的
+  内部目录保留 `<magisk_tmp>/<intlroot>/su -> ../magisk`（0711）作为内部入口；
+- `inject_magisk_bins()` / `materialize_inject_nodes()` 仍把 `su` 注入 `/system/bin`
+  等 PATH 目录，但软链目标固定为同目录的 `./magisk` 相对链接，与已删除的固定链接
+  完全无关——libsu、Termux、ADB shell 和授权弹窗都不受影响；
+- 仅 DenyList 应用执行 `revert_unmount()` 卸载 su/运行时挂载，彻底看不到 `su`；
+  其他应用执行 `revert_hidden_paths()` 仅清理隐藏路径与 root token，保留 su 入口，
+  因此首次在管理器中授权后即可直接使用 `su`，无需重启进程；
+- 早期「安全 su」导致应用拿不到 root 的根因是 logcat `am_proc_start` 与 Zygisk
+  `unshare` 对未授权应用强制卸载运行时挂载：进程启动时被卸载后，即使随后授权也无法
+  恢复。现在这两处强制卸载已移除，授权完全由 `magiskd` 按 UID 控制。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的
