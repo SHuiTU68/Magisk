@@ -11,6 +11,7 @@ import android.webkit.WebView
 import android.widget.Toast
 import com.topjohnwu.magisk.core.Const
 import com.topjohnwu.magisk.core.utils.RootUtils
+import com.topjohnwu.superuser.CallbackList
 import com.topjohnwu.superuser.Shell
 import org.json.JSONArray
 import org.json.JSONObject
@@ -20,8 +21,9 @@ import java.util.Locale
  * JavaScript bridge exposed to module WebUI pages as `window.ksu` (and `window.magisk`).
  *
  * The API mirrors the KernelSU module WebUI bridge so existing module webroots work:
- * exec / spawn / toast / fullScreen / moduleInfo / exit / listPackages / getPackagesInfo.
- * `listModules` is a Magisk extension that exposes metadata of every installed module.
+ * exec / spawn / toast / fullScreen / enableEdgeToEdge / moduleInfo / exit / listPackages /
+ * getPackagesInfo. `listModules` is a Magisk extension that exposes metadata of every
+ * installed module.
  */
 class WebUiBridge(
     private val context: Context,
@@ -29,7 +31,7 @@ class WebUiBridge(
     private val moduleInfoJson: String,
     private val onFullScreen: (Boolean) -> Unit,
     private val onExit: () -> Unit,
-    private val onRequestInsets: () -> Unit,
+    private val onEdgeToEdgeChange: (Boolean) -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -95,8 +97,8 @@ class WebUiBridge(
         }
     }
 
-    private fun buildSpawnCommand(command: String, args: String): String {
-        if (args.isBlank()) return command
+    private fun buildSpawnCommand(command: String, args: String?): String {
+        if (args.isNullOrBlank()) return command
         return try {
             val array = JSONArray(args)
             val sb = StringBuilder(command)
@@ -125,35 +127,51 @@ class WebUiBridge(
         // JS thread (which would leave the page stuck on a blank frame).
         Thread {
             val result = runShell(buildCommand(cmd, options))
-            val js = "(function(){try{var cb=window[" + JSONObject.quote(callbackFunc) +
-                "];if(typeof cb==='function'){cb(" + result.code + "," +
-                JSONObject.quote(result.stdout) + "," + JSONObject.quote(result.stderr) +
-                ");}}catch(e){console.error(e);}})();"
+            val js = "(function(){try{${callbackFunc}(${result.code}, ${
+                JSONObject.quote(result.stdout)
+            }, ${JSONObject.quote(result.stderr)});}catch(e){console.error(e);}})();"
             evaluateJs(js)
         }.start()
     }
 
     @JavascriptInterface
     fun spawn(command: String, args: String?, options: String?, callbackFunc: String) {
-        val finalCommand = buildSpawnCommand(buildCommand(command, options), args ?: "")
+        val finalCommand = buildSpawnCommand(buildCommand(command, options), args)
         Thread {
-            val result = runShell(finalCommand)
-            val name = JSONObject.quote(callbackFunc)
-            val out = JSONObject.quote(result.stdout)
-            val err = JSONObject.quote(result.stderr)
-            val js = buildString {
-                append("(function(){try{")
-                append("var cb=window[").append(name).append("];if(!cb)return;")
-                append("if(cb.stdout&&cb.stdout.emit&&").append(out).append(".length>0)cb.stdout.emit('data',")
-                    .append(out).append(");")
-                append("if(cb.stderr&&cb.stderr.emit&&").append(err).append(".length>0)cb.stderr.emit('data',")
-                    .append(err).append(");")
-                append("if(cb.emit)cb.emit('exit',").append(result.code).append(");")
-                append("if(").append(result.code).append("!==0&&cb.emit){var e=new Error();e.exitCode=")
-                    .append(result.code).append(";e.message=").append(err).append(";cb.emit('error',e);}")
-                append("}catch(e){console.error(e);}})();")
+            val emitData: (String, String) -> Unit = { name, data ->
+                val js = "(function(){try{${callbackFunc}.${name}.emit('data', ${
+                    JSONObject.quote(data)
+                });}catch(e){console.error('emitData',e);}})();"
+                evaluateJs(js)
             }
-            evaluateJs(js)
+            val stdout = object : CallbackList<String>(Runnable::run) {
+                override fun onAddElement(e: String) {
+                    emitData("stdout", e)
+                }
+            }
+            val stderr = object : CallbackList<String>(Runnable::run) {
+                override fun onAddElement(e: String) {
+                    emitData("stderr", e)
+                }
+            }
+            var code = 1
+            var errText = ""
+            try {
+                val result = Shell.cmd(finalCommand).to(stdout, stderr).exec()
+                code = result.code
+                errText = result.err.joinToString("\n")
+            } catch (e: Exception) {
+                errText = e.message ?: e.toString()
+            }
+            if (code != 0) {
+                val js = "(function(){try{var err=new Error();err.exitCode=${code};err.message=${
+                    JSONObject.quote(errText)
+                };${callbackFunc}.emit('error',err);}catch(e){console.error('emitErr',e);}})();"
+                evaluateJs(js)
+            }
+            val exitJs =
+                "(function(){try{${callbackFunc}.emit('exit',${code});}catch(e){console.error('emitExit',e);}})();"
+            evaluateJs(exitJs)
         }.start()
     }
 
@@ -171,14 +189,12 @@ class WebUiBridge(
 
     @JavascriptInterface
     fun enableEdgeToEdge(enable: Boolean) {
-        // The WebUI already draws edge-to-edge; module pages opt in to
-        // safe-area variables by loading /internal/insets.css or calling
-        // enableInsets(true).
+        mainHandler.post { onEdgeToEdgeChange(enable) }
     }
 
     @JavascriptInterface
     fun enableInsets(enable: Boolean) {
-        if (enable) mainHandler.post { onRequestInsets() }
+        mainHandler.post { onEdgeToEdgeChange(enable) }
     }
 
     @JavascriptInterface
