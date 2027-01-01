@@ -16,7 +16,6 @@ import com.topjohnwu.magisk.core.R as CoreR
 data class ExperimentalUiState(
     val avcSpoofLoaded: Boolean = false,
     val avcSpoofEnabled: Boolean = false,
-    val suHidden: Boolean = false,
     val hidePaths: List<String> = emptyList(),
 )
 
@@ -55,8 +54,6 @@ class ExperimentalViewModel : BaseViewModel() {
         } else {
             avcOut.any { it.contains("boot setting: enabled") }
         }
-        val suOut = withContext(Dispatchers.IO) { runMagisk("magisk --su-hidden status") }
-        val suHidden = suOut.firstOrNull() == "enabled"
         val hideOut = withContext(Dispatchers.IO) { runMagisk("magisk --hide-path ls") }
         val hidePaths = hideOut
             .filter { it.startsWith("/") }
@@ -65,7 +62,6 @@ class ExperimentalViewModel : BaseViewModel() {
         return ExperimentalUiState(
             avcSpoofLoaded = avcLoaded,
             avcSpoofEnabled = avcEnabled,
-            suHidden = suHidden,
             hidePaths = hidePaths,
         )
     }
@@ -82,22 +78,6 @@ class ExperimentalViewModel : BaseViewModel() {
                 showToast(CoreR.string.settings_avc_spoof_failed)
             } else {
                 _uiState.update { it.copy(avcSpoofEnabled = enabled) }
-                refresh()
-            }
-        }
-    }
-
-    fun toggleSuHidden(enabled: Boolean) {
-        _uiState.update { it.copy(suHidden = enabled) }
-        viewModelScope.launch {
-            val cmd = if (enabled) "magisk --su-hidden on" else "magisk --su-hidden off"
-            val result = withContext(Dispatchers.IO) {
-                runCatching { Shell.cmd(cmd).exec() }.getOrNull()
-            }
-            if (result == null || !result.isSuccess) {
-                _uiState.update { it.copy(suHidden = !enabled) }
-                showToast(CoreR.string.settings_su_hidden_failed)
-            } else {
                 refresh()
             }
         }

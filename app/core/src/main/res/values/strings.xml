@@ -157,13 +157,13 @@
     <string name="settings_avc_spoof">AVC log spoof</string>
     <string name="settings_avc_spoof_summary">Disguise SELinux denials from the Magisk domain as an ordinary app (priv_app); enabled by default</string>
     <string name="settings_su_hidden">Secure su mode</string>
-    <string name="settings_su_hidden_summary">Remove the fixed su symlink (/sbin/su, /debug_ramdisk/su) and point PATH su entries into the randomized internal directory. Ungranted apps and detectors cannot see su, while pre-granted apps can still use `su` to obtain root. Enabled by default.</string>
+    <string name="settings_su_hidden_summary">Remove the fixed su symlink (/sbin/su, /debug_ramdisk/su). Granted apps including Termux can still use `su` from PATH to obtain root; ungranted apps and detectors cannot see su. Grant Termux in Superuser first. Enabled by default, takes effect after reboot.</string>
     <string name="settings_su_hidden_failed">Failed to update secure su mode</string>
     <string name="settings_hide_paths">Hidden mount paths</string>
-    <string name="settings_hide_paths_summary">Mount entries whose root or target starts with these paths are unmounted in every unprivileged app namespace, e.g. /adb/modules to hide module traces</string>
+    <string name="settings_hide_paths_summary">Only hides mount records in /proc/self/mountinfo: mounts whose root or target starts with these prefixes are unmounted in unprivileged app namespaces. Use mount paths such as /adb/modules; app data directories do not hide packages.</string>
     <string name="settings_hide_paths_empty">No hidden paths configured</string>
     <string name="settings_hide_paths_add">Add hidden path</string>
-    <string name="settings_hide_paths_add_hint">Absolute path prefix, e.g. /adb/modules</string>
+    <string name="settings_hide_paths_add_hint">Mount path prefix, e.g. /adb/modules</string>
     <string name="settings_hide_paths_add_failed">Invalid path: must be an absolute path</string>
     <string name="settings_hide_paths_failed">Failed to update hidden paths</string>
     <string name="settings_hide">Hide</string>

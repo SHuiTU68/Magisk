@@ -96,6 +96,7 @@ fun SettingsScreen(
         onNamespaceModeSelected = viewModel::setNamespaceMode,
         onNotificationModeSelected = viewModel::setNotificationMode,
         onToggleSuRestrict = viewModel::setSuRestrict,
+        onToggleSuSecure = viewModel::setSuSecure,
         onNavigateToExperimental = dropUnlessResumed { viewModel.navigateToExperimental() },
         onDismissDialog = viewModel::dismissDialog,
         modifier = modifier,
@@ -126,6 +127,7 @@ fun SettingsContent(
     onNamespaceModeSelected: (Int) -> Unit,
     onNotificationModeSelected: (Int) -> Unit,
     onToggleSuRestrict: (Boolean) -> Unit,
+    onToggleSuSecure: (Boolean) -> Unit,
     onNavigateToExperimental: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
@@ -224,6 +226,7 @@ fun SettingsContent(
                             onNamespaceModeSelected = onNamespaceModeSelected,
                             onNotificationModeSelected = onNotificationModeSelected,
                             onToggleSuRestrict = onToggleSuRestrict,
+                            onToggleSuSecure = onToggleSuSecure,
                         )
                     }
                 }
@@ -484,6 +487,7 @@ private fun SuperuserSection(
     onNamespaceModeSelected: (Int) -> Unit,
     onNotificationModeSelected: (Int) -> Unit,
     onToggleSuRestrict: (Boolean) -> Unit,
+    onToggleSuSecure: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.superuser))
@@ -563,6 +567,19 @@ private fun SuperuserSection(
                 onCheckedChange = onToggleSuRestrict
             )
         }
+
+        HorizontalDivider(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+        )
+
+        // Secure su mode (default on, moved out of experimental features)
+        SettingsSwitch(
+            title = stringResource(CoreR.string.settings_su_hidden),
+            summary = stringResource(CoreR.string.settings_su_hidden_summary),
+            checked = uiState.suSecureEnabled,
+            onCheckedChange = onToggleSuSecure
+        )
     }
 }
 

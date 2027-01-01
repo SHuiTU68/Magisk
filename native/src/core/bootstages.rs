@@ -212,6 +212,9 @@ impl MagiskD {
         if self.zygisk_enabled.load(Ordering::Relaxed) {
             self.zygisk.lock().reset(true);
         }
+        // Modules that mount dex2oat wrappers during zygote startup may only
+        // appear after late_start; clean those from init's namespace too.
+        crate::module::unexpose_apex_module_mounts();
     }
 
     pub fn boot_stage_handler(&self, client: UnixStream, code: RequestCode) {

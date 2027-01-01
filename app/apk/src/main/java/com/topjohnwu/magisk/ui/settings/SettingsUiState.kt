@@ -48,6 +48,7 @@ data class SettingsUiState(
     val selectedNamespaceModeIndex: Int = 0,
     val selectedNotificationModeIndex: Int = 0,
     val suRestrictEnabled: Boolean = false,
+    val suSecureEnabled: Boolean = true,
 
     // Active Modal Dialog
     val activeDialog: SettingsDialog? = null,

@@ -284,7 +284,10 @@ fn is_magisk_mount(info: &MountInfo) -> bool {
             return true;
         }
     }
-    false
+    // OverlayFS views carrying Magisk runtime injections (su, magisk, zygisk
+    // libs) in PATH/library directories must be unmounted from ungranted app
+    // namespaces just like the old Magic Mount tmpfs workers.
+    info.fs_type == "overlay" && is_magisk_runtime_dir(&info.target)
 }
 
 // Mounts whose root field starts with /adb/modules and which are bound into

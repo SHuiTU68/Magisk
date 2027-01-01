@@ -157,13 +157,13 @@
     <string name="settings_avc_spoof">AVC 日志伪装</string>
     <string name="settings_avc_spoof_summary">将 Magisk 域的 SELinux 拒绝日志伪装为普通应用（priv_app），默认开启</string>
     <string name="settings_su_hidden">安全 su 模式</string>
-    <string name="settings_su_hidden_summary">移除固定路径的 su 软链（/sbin/su、/debug_ramdisk/su），让 PATH 中的 su 指向每次启动随机命名的内部目录。未授权应用和检测工具看不到 su，已授权应用仍可正常执行 su 获取 root。默认开启。</string>
+    <string name="settings_su_hidden_summary">移除固定路径的 su 软链（/sbin/su、/debug_ramdisk/su），已授权应用（含 Termux）仍可通过 PATH 中的 su 正常获取 root，未授权应用和检测工具看不到 su。首次在 Termux 使用请先到「超级用户」页授权 Termux。默认开启，重启生效。</string>
     <string name="settings_su_hidden_failed">更新安全 su 模式失败</string>
     <string name="settings_hide_paths">隐藏挂载路径</string>
-    <string name="settings_hide_paths_summary">挂载记录的 root 或目标以这些路径开头时，会在所有非特权应用命名空间中被卸载，例如 /adb/modules 可隐藏模块痕迹</string>
+    <string name="settings_hide_paths_summary">仅隐藏 /proc/self/mountinfo 中的挂载记录：挂载的 root 或目标以这些路径开头时，会在非特权应用命名空间中卸载。应填 /adb/modules 等挂载路径；填写应用数据目录不会隐藏应用包本身。</string>
     <string name="settings_hide_paths_empty">尚未配置隐藏路径</string>
     <string name="settings_hide_paths_add">添加隐藏路径</string>
-    <string name="settings_hide_paths_add_hint">绝对路径前缀，例如 /adb/modules</string>
+    <string name="settings_hide_paths_add_hint">挂载路径前缀，例如 /adb/modules</string>
     <string name="settings_hide_paths_add_failed">路径无效：必须是绝对路径</string>
     <string name="settings_hide_paths_failed">更新隐藏路径失败</string>
     <string name="settings_hide">隐藏</string>

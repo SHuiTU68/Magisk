@@ -92,12 +92,6 @@ fun ExperimentalScreen(
                     checked = uiState.avcSpoofEnabled,
                     onCheckedChange = viewModel::toggleAvcSpoof,
                 )
-                SettingsSwitch(
-                    title = stringResource(CoreR.string.settings_su_hidden),
-                    summary = stringResource(CoreR.string.settings_su_hidden_summary),
-                    checked = uiState.suHidden,
-                    onCheckedChange = viewModel::toggleSuHidden,
-                )
             }
 
             SmallTitle(text = stringResource(CoreR.string.settings_hide_paths))

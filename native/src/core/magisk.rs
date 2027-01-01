@@ -552,8 +552,8 @@ fn su_hidden_cli(action: &str) -> i32 {
                     if enable {
                         println!("su-hidden: secure su enabled for next boot");
                         println!("fixed su symlink (<magisk_tmp>/su) is removed; PATH su entries");
-                        println!("point into the randomized internal directory.");
-                        println!("Pre-granted apps can still run `su` normally; ungranted apps");
+                        println!("stay compatible with all shells including Termux.");
+                        println!("Granted apps can still run `su` normally; ungranted apps");
                         println!("and detectors never see the su mount.");
                     } else {
                         println!("su-hidden: secure su disabled for next boot");

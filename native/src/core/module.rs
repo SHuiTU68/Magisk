@@ -12,7 +12,8 @@ use nix::fcntl::OFlag;
 use nix::mount::MsFlags;
 use nix::unistd::UnlinkatFlags;
 use std::collections::BTreeMap;
-use std::os::fd::IntoRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -490,25 +491,12 @@ impl FsNode {
                 {
                     module_log!("mklink", path.worker(), "./magiskpolicy");
                     path.worker().create_symlink_to(cstr!("./magiskpolicy"))?;
-                } else if path
-                    .real()
-                    .file_name()
-                    .is_some_and(|name| name == "su")
-                    && su_hidden_enabled()
-                {
-                    // Secure su mode: the PATH su entry points into the
-                    // randomized internal directory instead of the fixed
-                    // ./magisk link. Pre-granted apps still resolve `su` and
-                    // obtain root normally, while ungranted apps have this
-                    // runtime mount removed by revert_unmount().
-                    let target = Utf8CString::from(format!(
-                        "{}/{}",
-                        get_magisk_tmp(),
-                        intl_path("su")
-                    ));
-                    module_log!("mklink", path.worker(), &target);
-                    path.worker().create_symlink_to(&target)?;
                 } else {
+                    // Keep the standard ./magisk relative target so every
+                    // shell environment (including Termux's custom PATH) can
+                    // resolve `su`. Security comes from removing the fixed
+                    // <magisk_tmp>/su link and from revert_unmount() hiding
+                    // runtime su mounts from all ungranted app namespaces.
                     module_log!("mklink", path.worker(), "./magisk");
                     path.worker().create_symlink_to(cstr!("./magisk"))?;
                 }
@@ -695,33 +683,88 @@ fn overlay_node_has_replace(node: &FsNode) -> bool {
     false
 }
 
-// Directories that contain injected Magisk runtime files, whiteouts, or
-// non-module sources cannot be expressed as a read-only lowerdir-only overlay
-// and must keep using Magic Mount.
-fn overlay_node_needs_magic_mount(node: &FsNode, module_mnt_prefix: &str) -> bool {
+// Whether the subtree contains Magisk runtime injections that can be
+// materialized into a neutral lowerdir layer. Whiteouts and .replace are not
+// supported by a lowerdir-only overlay and force a Magic Mount fallback.
+fn overlay_node_inject_support(node: &FsNode, module_mnt_prefix: &str) -> Result<bool, ()> {
     let FsNode::Directory { children, .. } = node else {
-        return false;
+        return Ok(false);
     };
+    let mut has_inject = false;
     for (name, child) in children {
         if name == ".replace" {
-            continue;
+            return Err(());
         }
         match child {
             FsNode::Directory { .. } => {
-                if overlay_node_needs_magic_mount(child, module_mnt_prefix) {
-                    return true;
+                if overlay_node_inject_support(child, module_mnt_prefix)? {
+                    has_inject = true;
                 }
             }
             FsNode::File { src } => {
                 if !src.as_str().starts_with(module_mnt_prefix) {
-                    return true;
+                    has_inject = true;
                 }
             }
-            FsNode::MagiskLink | FsNode::Whiteout => return true,
-            FsNode::Symlink { .. } => {}
+            FsNode::MagiskLink | FsNode::Symlink { .. } => has_inject = true,
+            FsNode::Whiteout => return Err(()),
         }
     }
-    false
+    Ok(has_inject)
+}
+
+// Materialize the Magisk runtime injections into a persistent neutral layer
+// that can be used as the highest-priority lowerdir of an overlay mount.
+// This lets /system/bin, /system/lib64, etc. use OverlayFS instead of a tmpfs
+// Magic Mount worker, while keeping standard ./magisk su symlinks intact.
+fn materialize_inject_nodes(
+    node: &FsNode,
+    inject_dir: &str,
+    module_mnt_prefix: &str,
+) -> bool {
+    let FsNode::Directory { children, .. } = node else {
+        return true;
+    };
+    if Utf8CString::from(inject_dir.to_string()).mkdirs(0o755).is_err() {
+        return false;
+    }
+    for (name, child) in children {
+        let dest = format!("{inject_dir}/{name}");
+        let dest_c = Utf8CString::from(dest.clone());
+        match child {
+            FsNode::Directory { .. } => {
+                if !materialize_inject_nodes(child, &dest, module_mnt_prefix) {
+                    return false;
+                }
+            }
+            FsNode::File { src } => {
+                if src.as_str().starts_with(module_mnt_prefix) {
+                    continue;
+                }
+                if std::fs::copy(src.as_str(), &dest).is_err() {
+                    return false;
+                }
+                let _ = std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755));
+            }
+            FsNode::MagiskLink => {
+                let ok = if name == "supolicy" {
+                    dest_c.create_symlink_to(cstr!("./magiskpolicy"))
+                } else {
+                    dest_c.create_symlink_to(cstr!("./magisk"))
+                };
+                if ok.is_err() {
+                    return false;
+                }
+            }
+            FsNode::Symlink { target } => {
+                if dest_c.create_symlink_to(target).is_err() {
+                    return false;
+                }
+            }
+            FsNode::Whiteout => return false,
+        }
+    }
+    true
 }
 
 fn overlay_mount_flags(real: &str) -> MsFlags {
@@ -746,6 +789,7 @@ struct OverlayMounter<'a> {
     staging: OverlayStaging,
     existing_targets: &'a [String],
     module_mnt_prefix: String,
+    inject_root: String,
     mounted: Vec<String>,
 }
 
@@ -754,7 +798,13 @@ impl OverlayMounter<'_> {
         let FsNode::Directory { layers, .. } = node else {
             return false;
         };
-        if layers.is_empty() || OVERLAY_SKIP_ROOTS.contains(&real) {
+        if OVERLAY_SKIP_ROOTS.contains(&real) {
+            return false;
+        }
+        let Ok(has_inject) = overlay_node_inject_support(node, &self.module_mnt_prefix) else {
+            return false;
+        };
+        if layers.is_empty() && !has_inject {
             return false;
         }
         match std::fs::symlink_metadata(real) {
@@ -769,9 +819,7 @@ impl OverlayMounter<'_> {
         {
             return false;
         }
-        if overlay_node_has_replace(node)
-            || overlay_node_needs_magic_mount(node, &self.module_mnt_prefix)
-        {
+        if overlay_node_has_replace(node) {
             return false;
         }
         // Exclude module partition symlinks/duplicate subtrees at the system root;
@@ -802,6 +850,21 @@ impl OverlayMounter<'_> {
                 .unwrap_or(false)
             {
                 lower_dirs.push(mapped);
+            }
+        }
+        // Materialize Magisk runtime injections (su, magisk, resetprop,
+        // zygisk libs) into a neutral persistent layer so directories that
+        // contain them no longer need a Magic Mount tmpfs worker.
+        if matches!(
+            overlay_node_inject_support(node, &self.module_mnt_prefix),
+            Ok(true)
+        ) {
+            let inject_dir = format!("{}{}", self.inject_root, real.trim_start_matches('/'));
+            if materialize_inject_nodes(node, &inject_dir, &self.module_mnt_prefix) {
+                lower_dirs.insert(0, inject_dir);
+            } else {
+                warn!("overlay: failed to stage runtime injections for {real}");
+                return false;
             }
         }
         if lower_dirs.is_empty() {
@@ -862,10 +925,19 @@ fn apply_overlay_mounts(roots: &mut BTreeMap<&str, FsNode>) {
         get_magisk_tmp().as_str(),
         intl_path("modules")
     );
+    let inject_root = format!(
+        "{}/{}/",
+        get_magisk_tmp().as_str(),
+        intl_path("overlay_inject")
+    );
+    Utf8CString::from(inject_root.trim_end_matches('/').to_string())
+        .remove_all()
+        .ok();
     let mut mounter = OverlayMounter {
         staging,
         existing_targets: &existing_targets,
         module_mnt_prefix,
+        inject_root,
         mounted: Vec::new(),
     };
     for (dir, root) in roots.iter_mut() {
@@ -1049,13 +1121,7 @@ pub fn apply_su_hidden(enable: bool) {
     }();
 }
 
-/// Remove module bind mounts into /apex from the daemon's mount namespace
-/// after module scripts have finished. Android 17+ zygote_next isolated native
-/// services inherit the init-managed mount namespace instead of the app
-/// namespace, so the Zygisk unshare hook never runs for them; unmounting here
-/// (while propagation is shared) also removes the root=/adb/modules/...
-/// records from those isolated namespaces.
-pub fn unexpose_apex_module_mounts() {
+fn unmount_revealing_mounts() {
     let mounts = parse_mount_info("self");
     for mount in mounts.iter().filter(|m| is_revealing_module_mount(m)) {
         let target = Utf8CString::from(mount.target.clone());
@@ -1063,6 +1129,36 @@ pub fn unexpose_apex_module_mounts() {
             info!("mount: unexposed apex module bind at {}", mount.target);
         } else {
             warn!("mount: failed to unexpose apex module bind at {}", mount.target);
+        }
+    }
+}
+
+/// Remove module bind mounts into /apex after module scripts have finished.
+/// Android 17+ zygote_next isolated native services inherit init's mount
+/// namespace (not the app namespace), so the Zygisk unshare hook never runs
+/// for them and mounts merely hidden in our namespace remain visible to
+/// Duck Detector. We therefore:
+///  1. clean our own namespace, and
+///  2. fork a short-lived helper that enters /proc/1/ns/mnt and removes the
+///     same root=/adb/modules/... binds directly from init's namespace.
+pub fn unexpose_apex_module_mounts() {
+    unmount_revealing_mounts();
+
+    match unsafe { libc::fork() } {
+        0 => {
+            if let Ok(file) = std::fs::File::open("/proc/1/ns/mnt")
+                && unsafe { libc::setns(file.as_raw_fd(), libc::CLONE_NEWNS) } == 0
+            {
+                unmount_revealing_mounts();
+            } else {
+                warn!("mount: unable to enter init mount namespace");
+            }
+            unsafe { libc::_exit(0) };
+        }
+        -1 => warn!("mount: failed to fork init namespace cleanup helper"),
+        pid => {
+            let mut status = 0;
+            unsafe { libc::waitpid(pid, &mut status, 0) };
         }
     }
 }
@@ -1216,16 +1312,6 @@ fn get_path_env() -> String {
     std::env::var_os("PATH")
         .and_then(|s| s.into_string().ok())
         .unwrap_or_default()
-}
-
-// Whether secure su mode is enabled (default on). In this mode the fixed
-// <magisk_tmp>/su symlink is gone and PATH su entries point into the
-// randomized internal directory; granted apps still get root via `su`.
-fn su_hidden_enabled() -> bool {
-    crate::daemon::MAGISKD
-        .get()
-        .map(|d| d.get_db_setting(crate::ffi::DbEntryKey::SuHidden) != 0)
-        .unwrap_or(true)
 }
 
 fn inject_magisk_bins(system: &mut FsNode, is_emulator: bool) {

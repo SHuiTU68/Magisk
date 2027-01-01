@@ -17,11 +17,13 @@ import com.topjohnwu.magisk.core.utils.RootUtils
 import com.topjohnwu.magisk.ui.ThemeState
 import com.topjohnwu.magisk.ui.navigation.Route
 import com.topjohnwu.superuser.Shell
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SettingsViewModel : BaseViewModel() {
 
@@ -90,6 +92,15 @@ class SettingsViewModel : BaseViewModel() {
 
     fun refreshEnvironment() {
         _uiState.update { it.withEnvironment() }
+        viewModelScope.launch {
+            val enabled = withContext(Dispatchers.IO) {
+                runCatching { Shell.cmd("magisk --su-hidden status").exec() }
+                    .getOrNull()
+                    ?.out
+                    ?.firstOrNull() != "disabled"
+            }
+            _uiState.update { it.copy(suSecureEnabled = enabled) }
+        }
     }
 
     fun setColorMode(index: Int) {
@@ -232,6 +243,20 @@ class SettingsViewModel : BaseViewModel() {
     fun setSuRestrict(enabled: Boolean) {
         Config.suRestrict = enabled
         _uiState.update { it.copy(suRestrictEnabled = enabled) }
+    }
+
+    fun setSuSecure(enabled: Boolean) {
+        _uiState.update { it.copy(suSecureEnabled = enabled) }
+        viewModelScope.launch {
+            val cmd = if (enabled) "magisk --su-hidden on" else "magisk --su-hidden off"
+            val ok = withContext(Dispatchers.IO) {
+                runCatching { Shell.cmd(cmd).exec() }.getOrNull()?.isSuccess == true
+            }
+            if (!ok) {
+                _uiState.update { it.copy(suSecureEnabled = !enabled) }
+                AppContext.toast(CoreR.string.settings_su_hidden_failed, Toast.LENGTH_SHORT)
+            }
+        }
     }
 
     fun dismissDialog() {

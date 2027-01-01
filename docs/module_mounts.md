@@ -13,10 +13,10 @@ Magisk 的模块过去通过真实绑定挂载（bind mount / 覆盖在 tmpfs �
 
 ## 现在的行为
 
-### 1. 模块内容改用 OverlayFS 视图
+### 1. Magic Mount 主路径改为 OverlayFS 视图
 
 `native/src/core/module.rs` 在原有 Magic Mount 之前，对模块实际修改的目录尝试挂载只读
-OverlayFS 视图：
+OverlayFS 视图（含 Magisk 运行时注入的目录也纳入）：
 
 - 每个目标目录一个 overlay 挂载，例如 `/system/fonts`：
   `mount -t overlay overlay /system/fonts -o ro,nosuid,nodev,lowerdir=<staging>/m/<模块>/system/fonts:/system/fonts`
@@ -31,9 +31,14 @@ OverlayFS 视图：
 - 启动时会实际挂载一个最小 lowerdir-only OverlayFS 验证内核支持；失败时输出
   `overlay: ...` 警告日志并回退。
 - OverlayFS 挂载在 DenyList / isolated 进程中也保留，因此字体、主题在所有应用里继续生效。
-- 含 Magisk 运行时注入（`su`、`magisk`、Zygisk 库、`MagiskLink` 符号链接）、whiteout、
-  `.replace`，或目录下有现成子挂载/非目录目标时，会自动逐目录回退到原有 Magic Mount，
-  不影响启动。
+- Magisk 运行时注入（`su`、`magisk`、`resetprop`、Zygisk 库、`MagiskLink` 符号链接）
+  会物化到 Magisk tmpfs 内随机命名的持久注入层 `<intlroot>/overlay_inject`，作为最高优先级
+  lowerdir 参与 overlay；`/system/bin`、`/system/lib64` 等目录因此不再需要 tmpfs
+  Magic Mount worker，同时 `su` 仍保持标准 `./magisk` 相对链接（兼容 Termux 等自定义 PATH）。
+- `native/src/core/mount.rs` 的 `is_magisk_mount()` 识别运行时目录上的 overlay 挂载，
+  `revert_unmount()` 对未授权应用照常卸载，已授权应用保留。
+- 仅 whiteout、`.replace`、或目录下有现成子挂载/非目录目标时，逐目录回退到原有
+  Magic Mount，不影响启动。
 
 ### 2. 未授权 root 的应用自动隐藏运行时挂载
 
@@ -66,8 +71,10 @@ Duck Detector 报告的 `ROOT_MOUNT_EXPOSURE` 来自模块（如 `zygisk_lsposed
 isolated 服务沿用 init 的挂载命名空间，不经过 Zygisk 的 `unshare` hook，因此：
 
 - `native/src/core/module.rs` 的 `unexpose_apex_module_mounts()` 在 post-fs-data 与
-  late_start 模块脚本执行完毕后，卸载 `root` 以 `/adb/modules` 开头且 `target` 位于
-  `/apex/` 下的 bind mount（共享传播时同时从 init 命名空间移除）。
+  late_start 模块脚本执行完毕后，先清理自身命名空间，再 fork 短生命周期子进程
+  `setns(/proc/1/ns/mnt)` 进入 init 的挂载命名空间，直接卸载 `root` 以 `/adb/modules`
+  开头且 `target` 位于 `/apex/` 下的 bind mount，从而覆盖 init 默认命名空间派生的
+  zygote_next isolated 服务。
 - `native/src/core/mount.rs` 的 `revert_unmount()` 对非特权应用命名空间同样无条件卸载
   这类 `/apex` 模块 bind，不影响 `/system`、`/vendor` 等目录下的字体/主题模块挂载。
 
@@ -87,6 +94,10 @@ magisk --hide-path clear
 DenyList / logcat 路径则直接读取；App「实验性设置」页提供图形化管理。修改后对新启动的
 应用进程生效。
 
+> 注意：此功能只隐藏 `/proc/self/mountinfo` 中的挂载记录，应填写 `/adb/modules` 等
+> 挂载路径前缀；填写 `/data/media/0/Android/data/<包名>` 这类应用数据目录不会隐藏
+> 应用包本身，也不会影响 PackageManager 的包可见性。
+
 ### 6. 安全 su 模式（su_hidden，默认开启）
 
 ```sh
@@ -96,18 +107,18 @@ magisk --su-hidden on|off|status
 安全与可用兼得：Magisk 的 root 授权由 `magiskd` 按调用 UID 查 superuser 表决定，与 `su`
 文件所在路径无关，因此可以按 UID 区分可见性而不是一刀切删掉 `su`。
 
-开启后（重启生效）：
+已提升到主设置页「超级用户」分区（不再是实验性选项），默认开启，重启生效：
 
 - `apply_su_hidden()` 移除 Magisk tmpfs 根目录的固定 `su` 软链（`/sbin/su`、
-  `/debug_ramdisk/su` 等检测路径不再存在），并在每次启动随机命名的内部目录中创建
-  `su -> ../magisk`；
+  `/debug_ramdisk/su` 等检测路径不再存在），并在每次启动随机命名的内部目录中保留
+  `su -> ../magisk` 作为内部入口；
 - `inject_magisk_bins()` 仍把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录，
-  但其符号链接目标指向上述随机内部目录，而非固定的 `./magisk`；
+  并保持标准 `./magisk` 相对链接目标，确保 Termux 等自定义 PATH 环境完全兼容；
 - **已预授权 root 的应用与 Magisk 管理器**不会执行 `revert_unmount()`，PATH 中的 `su`
-  照常可用，执行 `su` 正常获取 root；
+  照常可用，执行 `su` 正常获取 root；Termux 首次使用需先在「超级用户」页授权；
 - **未授权应用与 isolated 进程**由 `revert_unmount()` 卸载 `/system/bin` 等运行时目录的
-  Magisk 挂载，根本看不到 `su`，Duck Detector 等检测工具也无法通过固定路径发现它；
-- 关闭（`magisk --su-hidden off`）后恢复传统 `./magisk` 软链。
+  Magisk 挂载（Magic Mount tmpfs 或 OverlayFS 视图），根本看不到 `su`；
+- 关闭（`magisk --su-hidden off`）后恢复 `<magisk_tmp>/su` 固定软链。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的
