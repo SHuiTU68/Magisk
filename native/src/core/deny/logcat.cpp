@@ -96,14 +96,6 @@ bool logcat_exit;
 // Magisk's runtime mounts (su, magisk, zygisk libs). Hide them automatically
 // to keep SU binaries out of app mount namespaces; module content mounts stay
 // intact so fonts/themes continue to work everywhere.
-static bool should_hide_runtime(int uid, string_view proc) {
-    if (to_app_id(uid) < 10000) return false;
-    if (MagiskD::Get().uid_granted_root(uid)) return false;
-    if (proc == "com.topjohnwu.magisk" || proc.starts_with("com.topjohnwu.magisk:"))
-        return false;
-    return true;
-}
-
 static int read_ns(const int pid, struct stat *st) {
     char path[32];
     sprintf(path, "/proc/%d/ns/mnt", pid);
@@ -199,8 +191,7 @@ static void process_main_buffer(struct log_msg *msg) {
         return;
     }
 
-    if ((denylist_enforced && is_deny_target(entry.uid, cmdline)) ||
-        should_hide_runtime(entry.uid, cmdline)) {
+    if (denylist_enforced && is_deny_target(entry.uid, cmdline)) {
         int pid = msg->entry.pid;
         revert(pid, cmdline, entry.uid);
     } else {
@@ -216,8 +207,7 @@ static void process_events_buffer(struct log_msg *msg) {
         auto am_proc_start = reinterpret_cast<const android_event_am_proc_start *>(event_data);
         auto proc = string_view(am_proc_start->process_name.data,
                                 am_proc_start->process_name.length);
-        if ((denylist_enforced && is_deny_target(am_proc_start->uid.data, proc)) ||
-            should_hide_runtime(am_proc_start->uid.data, proc)) {
+        if (denylist_enforced && is_deny_target(am_proc_start->uid.data, proc)) {
             int pid = am_proc_start->pid.data;
             auto hide_paths = get_hide_paths_rs();
             if (fork_dont_care() == 0) {

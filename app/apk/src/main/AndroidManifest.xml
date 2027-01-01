@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- COUI components require API 31+; the COUI skin is only enabled on API 31+ -->
+    <uses-sdk tools:overrideLibrary="com.itos.coui, com.itos.coui.material3, com.itos.coui.icons" />
 
     <application android:localeConfig="@xml/locale_config">
         <activity

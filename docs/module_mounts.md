@@ -99,53 +99,42 @@ isolated 服务沿用 init 的挂载命名空间，不经过 Zygisk 的 `unshare
 - 可执行 `magisk --hide-path diag` 立即执行上述清理并打印守护进程/init 命名空间卸载数量
   与残留条目，用于核对检测点是否已清零。
 
-### 5. 自定义隐藏路径（hide_paths）
+### 5. 自定义隐藏路径（hide_paths）与 root token 清理
 
-数据库版本升至 14，新增 `hide_paths(path TEXT PRIMARY KEY)` 表。现在匹配范围扩大到挂载
+数据库版本升至 14，新增 `hide_paths(path TEXT PRIMARY KEY)` 表。匹配范围扩大到挂载
 记录的 **`root`、`target`、`source` 以及 `lowerdir`/`upperdir`/`workdir` 选项**，采用严格
-路径前缀匹配（避免 `/bin`、`/adb` 这类宽泛词误伤 su 注入层），并自动兼容 `/data/adb` ↔
-`/adb` 路径别名；命中后同时从应用命名空间与 init 命名空间清理：
+路径前缀匹配，支持 **任意绝对目录**（不限于 `/data/adb`，例如 `/my_stock`、`/odm`），
+并自动兼容 `/data/adb` ↔ `/adb` 路径别名；命中后同时从应用命名空间与 init 命名空间清理：
 
 ```sh
 magisk --hide-path ls
 magisk --hide-path add /adb/modules
-magisk --hide-path rm /adb/modules
+magisk --hide-path add /my_stock
+magisk --hide-path rm /my_stock
 magisk --hide-path clear
 magisk --hide-path diag    # 立即清理并列出残留的 root 暴露挂载
 ```
 
-路径由 `magiskd` 通过 Zygisk `GetInfo` 通道下发到 `hook.cpp` 的 `unshare` hook，
-DenyList / logcat 路径则直接读取；init 命名空间清理在 post-fs-data、late_start、
-boot-complete 及 diag 时执行；App「实验性设置」页提供图形化管理。修改后对新启动的
-应用进程生效。
+此外，无需用户配置，内置 `is_root_token_mount()` 会主动清理 `root`、`source` 或
+OverlayFS `lowerdir` 中携带 `/adb/modules`、`/data/adb` 等 root 管理 token 的挂载记录，
+覆盖「隔离进程挂载」「Root 痕迹」「运行时挂载」三类 mountinfo 信号；`is_root_runtime_mount()`
+保护 su/运行时挂载不被隐藏路径误伤。
 
-> 注意：此功能只隐藏 `/proc/self/mountinfo` 中的挂载记录，应填写 `/adb/modules` 等
-> 挂载路径前缀；填写 `/data/media/0/Android/data/<包名>` 这类应用数据目录不会隐藏
-> 应用包本身，也不会影响 PackageManager 的包可见性。
+路径由 `magiskd` 通过 Zygisk `GetInfo` 通道下发到 `hook.cpp` 的 `unshare` hook：
+非 DenyList 应用通过 `revert_hidden_paths()` 仅清理隐藏路径与 root token，不隐藏 su；
+DenyList 应用通过 `revert_unmount()` 额外卸载 su/运行时挂载。init 命名空间清理在
+post-fs-data、late_start、boot-complete 及 diag 时执行；App「实验性设置」页提供图形化管理。
 
-### 6. 安全 su 模式（su_hidden，默认开启）
+> 注意：此功能只隐藏 `/proc/self/mountinfo` 中的挂载记录，不会改变 PackageManager 的
+> 包可见性；填写应用数据目录也不会隐藏应用包本身。
 
-```sh
-magisk --su-hidden on|off|status
-```
+### 6. 默认 su
 
-安全与可用兼得：Magisk 的 root 授权由 `magiskd` 按调用 UID 查 superuser 表决定，与 `su`
-文件所在路径无关，因此可以按 UID 区分可见性而不是一刀切删掉 `su`。
-
-已提升到主设置页「超级用户」分区（不再是实验性选项），默认开启，重启生效：
-
-- `apply_su_hidden()` **保留** Magisk tmpfs 根目录的固定 `su -> ./magisk` 兼容软链，
-  同时在每次启动随机命名的内部目录中保留 `su -> ../magisk` 内部入口。删除固定软链会
-  直接破坏 libsu 初始化与既有授权应用，且对已有 root 权限的检测者并无隐藏效果；
-- `inject_magisk_bins()` 仍把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录，
-  保持标准 `./magisk` 相对链接目标，确保 Termux 等自定义 PATH 环境完全兼容；
-- **已预授权 root 的应用与 Magisk 管理器**不会执行 `revert_unmount()`，PATH 中的 `su`
-  照常可用，执行 `su` 正常获取 root；Termux 首次使用需先在「超级用户」页授权；
-- **未授权应用与 isolated 进程**由 `revert_unmount()` 卸载 `/system/bin` 等运行时目录的
-  Magisk 挂载（Magic Mount tmpfs 或 OverlayFS 视图），根本看不到 `su`；
-- `hide_paths` 的子串匹配与 init 命名空间清理现在会主动跳过 su/运行时挂载
-  （`is_root_runtime_mount()`），且 Magisk tmpfs 根目录本身永不卸载，避免隐藏路径误杀 root；
-- 关闭（`magisk --su-hidden off`）后移除内部目录中的 `su` 入口，仅保留固定兼容软链。
+已移除「安全 su 模式」开关与 `magisk --su-hidden` 命令，恢复 Magisk 默认 su：
+`ensure_su_link()` 在启动时确保 `<magisk_tmp>/su -> ./magisk` 标准入口存在并清理旧版
+随机化 su 链接；`inject_magisk_bins()` 把 `su` 注入 `/system/bin` 等 PATH 目录。
+所有应用都能看到 `su` 并按超级用户授权表弹窗/授权，管理器与 Termux 等已授权应用
+直接可用；仅 DenyList 中的应用会执行 `revert_unmount()` 卸载运行时挂载。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的

@@ -47,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
@@ -63,6 +64,9 @@ import com.topjohnwu.magisk.R
 import com.topjohnwu.magisk.arch.VMFactory
 import com.topjohnwu.magisk.core.Info
 import com.topjohnwu.magisk.core.model.module.LocalModule
+import com.topjohnwu.magisk.ui.ThemeState
+import com.topjohnwu.magisk.ui.component.FloatingBar
+import com.topjohnwu.magisk.ui.component.FloatingTab
 import com.topjohnwu.magisk.ui.home.HomeScreen
 import com.topjohnwu.magisk.ui.home.HomeViewModel
 import com.topjohnwu.magisk.ui.install.InstallViewModel
@@ -153,14 +157,17 @@ fun MainScreen(
     }
     val isBar = navType == NavigationSuiteType.ShortNavigationBarCompact ||
         navType == NavigationSuiteType.ShortNavigationBarMedium
+    val useFloatingBar = ThemeState.floatingBar && isBar && visibleTabs.size <= 5
+    val effectiveNavType = if (useFloatingBar) NavigationSuiteType.None else navType
     val showFab = (isModulesTab && moduleFabAction != null) || (isSuperuserTab && superuserFabAction != null)
     val hasFabTab = Tab.MODULES in visibleTabs || Tab.SUPERUSER in visibleTabs
 
     // The explicit focus wiring below assumes the FAB sits above a bottom bar, so only apply
     // it in bar mode. With a rail, the default 2D focus search works as is.
+    Box(modifier = modifier.fillMaxSize()) {
     NavigationSuiteScaffold(
-        modifier = modifier.fillMaxSize(),
-        navigationSuiteType = navType,
+        modifier = Modifier.fillMaxSize(),
+        navigationSuiteType = effectiveNavType,
         navigationItems = {
             visibleTabs.forEachIndexed { index, tab ->
                 val isModulesItem = tab == Tab.MODULES
@@ -244,7 +251,9 @@ fun MainScreen(
     ) {
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().padding(
+                bottom = if (useFloatingBar) 88.dp else 0.dp
+            ),
             beyondViewportPageCount = 0,
             // With a rail, switch tabs only through the rail, not with trackpad swipes
             userScrollEnabled = isBar,
@@ -340,5 +349,48 @@ fun MainScreen(
             }
             }
         }
+    }
+    if (useFloatingBar) {
+        FloatingBar(
+            tabs = visibleTabs.map {
+                FloatingTab(it.titleRes, ImageVector.vectorResource(it.iconRes))
+            },
+            selectedIndex = pagerState.currentPage,
+            onSelect = { scope.launch { pagerState.animateScrollToPage(it) } },
+            compact = ThemeState.floatingBarCompact,
+            autoHide = ThemeState.floatingBarAutoHide,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 16.dp)
+                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom)),
+        )
+        AnimatedVisibility(
+            visible = showFab,
+            enter = scaleIn() + fadeIn(),
+            exit = scaleOut() + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 20.dp, bottom = 100.dp)
+                .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Bottom)),
+        ) {
+            FloatingActionButton(
+                onClick = {
+                    if (isModulesTab) moduleFabAction?.invoke()
+                    else if (isSuperuserTab) superuserFabAction?.invoke()
+                },
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = stringResource(
+                        if (isModulesTab) CoreR.string.module_action_install_external
+                        else CoreR.string.superuser_grant
+                    ),
+                    modifier = Modifier.size(28.dp),
+                )
+            }
+        }
+    }
     }
 }

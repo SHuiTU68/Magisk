@@ -120,8 +120,8 @@ fun FinaStatusTag(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(containerColor)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        style = MaterialTheme.typography.labelMedium,
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         color = contentColor,
     )

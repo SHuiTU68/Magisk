@@ -7,7 +7,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ColorScheme
@@ -25,17 +28,24 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.itos.coui.menu.ProvideCouiMenuBackdrop
+import com.itos.coui.theme.CouiTheme
 import com.materialkolor.PaletteStyle
 import com.materialkolor.rememberDynamicColorScheme
 import com.topjohnwu.magisk.core.Config
 import com.topjohnwu.magisk.core.model.ColorMode
+import com.topjohnwu.magisk.ui.coui.CouiShapes
+import com.topjohnwu.magisk.ui.coui.nativeCouiColorScheme
+import com.topjohnwu.magisk.ui.coui.supportsCouiSkin
 
 /**
  * FinaSU-inspired Material 3 Expressive palette: seed-derived tonal colors,
@@ -67,6 +77,10 @@ val MagiskAccentColor = Color(0xFF8BA3F0)
 
 object ThemeState {
     var colorMode by mutableIntStateOf(Config.colorMode)
+    var themeSkin by mutableStateOf(Config.themeSkin)
+    var floatingBar by mutableStateOf(Config.floatingBar)
+    var floatingBarCompact by mutableStateOf(Config.floatingBarCompact)
+    var floatingBarAutoHide by mutableStateOf(Config.floatingBarAutoHide)
 }
 
 // Same values as androidx.activity's internal DefaultLightScrim / DefaultDarkScrim
@@ -195,11 +209,16 @@ fun MagiskTheme(
     val isDarkTheme = mode.isDark(isDark)
     val useDynamicColor = mode.isMonet
 
-    val colorScheme = dynamicColorScheme(
-        seed = MagiskAccentColor,
-        isDark = isDarkTheme,
-        useMonet = useDynamicColor,
-    )
+    val useCoui = ThemeState.themeSkin == "coui" && supportsCouiSkin
+    val colorScheme = if (useCoui) {
+        nativeCouiColorScheme(isDarkTheme)
+    } else {
+        dynamicColorScheme(
+            seed = MagiskAccentColor,
+            isDark = isDarkTheme,
+            useMonet = useDynamicColor,
+        )
+    }
 
     val activity = LocalActivity.current as? ComponentActivity
     if (activity != null) {
@@ -208,16 +227,34 @@ fun MagiskTheme(
         }
     }
 
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        shapes = MagiskShapes,
-        typography = MagiskTypography,
-        motionScheme = MotionScheme.expressive(),
-    ) {
-        CompositionLocalProvider(
-            LocalRippleConfiguration provides if (isDarkTheme) DarkRippleConfiguration else null
+    val themedContent = @Composable {
+        MaterialExpressiveTheme(
+            colorScheme = colorScheme,
+            shapes = if (useCoui) CouiShapes else MagiskShapes,
+            typography = MagiskTypography,
+            motionScheme = MotionScheme.expressive(),
         ) {
-            content()
+            CompositionLocalProvider(
+                LocalRippleConfiguration provides if (isDarkTheme) DarkRippleConfiguration else null
+            ) {
+                if (useCoui) {
+                    ProvideCouiMenuBackdrop { windowSource ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(windowSource)
+                                .background(colorScheme.background)
+                        ) {
+                            CouiTheme(darkTheme = isDarkTheme) {
+                                content()
+                            }
+                        }
+                    }
+                } else {
+                    content()
+                }
+            }
         }
     }
+    themedContent()
 }

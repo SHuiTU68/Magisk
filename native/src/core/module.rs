@@ -1390,14 +1390,11 @@ fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
     }
 }
 
-// Secure su mode: keep the fixed `<magisk_tmp>/su` compatibility link so the
-// manager (libsu) and every pre-granted app can always resolve `su`, while also
-// providing a randomized internal su link. Security does NOT come from deleting
-// the compatibility link: access is enforced by magiskd's superuser grant table,
-// and `revert_unmount()` removes the su/runtime mounts from ungranted app
-// namespaces. Deleting `<magisk_tmp>/su` broke libsu and existing root apps
-// without hiding anything from a root-capable caller.
-pub fn apply_su_hidden(enable: bool) {
+// Default su: maintain the standard `<magisk_tmp>/su -> ./magisk` link so the
+// manager, shells and every app can resolve `su` and be prompted/authorized by
+// magiskd's superuser grant table. Any randomized internal su link left by older
+// builds is removed so there is only one canonical su entry point.
+pub fn ensure_su_link() {
     let tmp = get_magisk_tmp();
     if tmp.is_empty() {
         return;
@@ -1408,34 +1405,40 @@ pub fn apply_su_hidden(enable: bool) {
     let mut intl_buf = cstr::buf::default();
     let intl_su = intl_buf.append_path(tmp).append_path(intl_path("su"));
     let _ = || -> LoggedResult<()> {
+        intl_su.remove().ok();
         if !su_link.exists() {
             su_link.create_symlink_to(cstr!("./magisk"))?;
-        }
-        if enable {
-            if !intl_su.exists() {
-                intl_su.create_symlink_to(cstr!("../magisk"))?;
-            }
-            info!("su_hidden: secure su active (grant-enforced, runtime mounts hidden from ungranted apps)");
-        } else {
-            intl_su.remove().ok();
         }
         Ok(())
     }();
 }
 
-// Never detach a base system partition or any mount whose root is "/", even if
-// the user configured a broad hidden path such as "/data" or "/system".
+// Never detach a base system partition in init's namespace, but allow user
+// hidden paths anywhere else (including overlays whose root is "/") and allow
+// root-token exposing overlays to be removed from init's namespace.
 fn is_safe_to_unexpose(info: &base::MountInfo, hide_paths: &[&str]) -> bool {
     const PROTECTED: [&str; 8] = [
         "/", "/system", "/vendor", "/product", "/system_ext", "/data", "/apex", "/mnt",
     ];
-    if info.root == "/" || PROTECTED.contains(&info.target.as_str()) {
+    if PROTECTED.contains(&info.target.as_str()) {
         return false;
     }
     if crate::mount::is_root_runtime_mount(info) {
         return false;
     }
-    is_exposed_mount(info, hide_paths)
+    let hidden = crate::mount::matches_hidden_path(info, hide_paths);
+    if hidden {
+        return true;
+    }
+    if info.root.starts_with("/adb/modules") && info.target.starts_with("/apex/")
+        || crate::mount::is_root_token_mount(info)
+    {
+        // OverlayFS records have root="/"; only unexpose them if their layer
+        // options literally carry a root-managed token.
+        return info.root != "/" || info.fs_option.contains("/adb/modules")
+            || info.fs_option.contains("/data/adb");
+    }
+    false
 }
 
 fn unmount_exposed_mounts(hide_paths: &[&str]) -> usize {

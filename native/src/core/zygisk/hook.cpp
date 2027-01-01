@@ -178,6 +178,8 @@ DCL_HOOK_FUNC(static int, unshare, int flags) {
     if (g_ctx && (flags & CLONE_NEWNS) != 0 && res == 0) {
         if (g_ctx->flags & DO_REVERT_UNMOUNT) {
             revert_unmount(-1, g_hook ? rust::Str(g_hook->hide_paths) : rust::Str());
+        } else if (g_hook && !g_hook->hide_paths.empty()) {
+            revert_hidden_paths(-1, rust::Str(g_hook->hide_paths));
         }
         // Restore errno back to 0
         errno = 0;

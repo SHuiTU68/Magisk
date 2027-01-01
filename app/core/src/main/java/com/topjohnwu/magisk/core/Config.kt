@@ -32,6 +32,10 @@ object Config : PreferenceConfig, DBConfig {
         const val LOCALE = "locale"
         const val DARK_THEME = "dark_theme_extended"
         const val COLOR_MODE = "color_mode"
+        const val THEME_SKIN = "theme_skin"
+        const val FLOATING_BAR = "floating_bar"
+        const val FLOATING_BAR_COMPACT = "floating_bar_compact"
+        const val FLOATING_BAR_AUTO_HIDE = "floating_bar_auto_hide"
         const val DOWNLOAD_DIR = "download_dir"
         const val SAFETY = "safety_notice"
         const val THEME_ORDINAL = "theme_ordinal"
@@ -84,6 +88,10 @@ object Config : PreferenceConfig, DBConfig {
     var darkTheme by preference(Key.DARK_THEME, -1)
     var themeOrdinal by preference(Key.THEME_ORDINAL, 0)
     var colorMode by preference(Key.COLOR_MODE, ColorMode.MONET_SYSTEM.value)
+    var themeSkin by preference(Key.THEME_SKIN, "coui")
+    var floatingBar by preference(Key.FLOATING_BAR, true)
+    var floatingBarCompact by preference(Key.FLOATING_BAR_COMPACT, false)
+    var floatingBarAutoHide by preference(Key.FLOATING_BAR_AUTO_HIDE, false)
 
     private var checkUpdatePrefs by preference(Key.CHECK_UPDATES, true)
     private var localePrefs by preference(Key.LOCALE, "")

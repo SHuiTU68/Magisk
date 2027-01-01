@@ -32,7 +32,6 @@ Options:
    --avc-spoof on|off|status toggle AVC log spoofing (avc_spoof.ko)
    --hide-path ls|add PATH|rm PATH|clear|diag hide mount paths and clean /proc/self/mountinfo leaks
                              manage mount paths hidden from app namespaces
-   --su-hidden on|off|status secure su mode: hide fixed su path, keep su working for granted apps
    --overlay-status             show OverlayFS staging backend (tmpfs preferred, ext4 fallback)
 
 Advanced Options (Internal APIs):
@@ -88,7 +87,6 @@ enum MagiskAction {
     LoadCmd(LoadCmd),
     AvcSpoof(AvcSpoof),
     HidePath(HidePath),
-    SuHidden(SuHidden),
     OverlayStatus(OverlayStatus),
     PreInitDevice(PreInitDevice),
 }
@@ -230,13 +228,6 @@ struct HidePath {
 }
 
 #[derive(FromArgs)]
-#[argh(subcommand, name = "--su-hidden")]
-struct SuHidden {
-    #[argh(positional)]
-    action: String,
-}
-
-#[derive(FromArgs)]
 #[argh(subcommand, name = "--overlay-status")]
 struct OverlayStatus {}
 
@@ -358,9 +349,6 @@ impl MagiskAction {
             }
             HidePath(self::HidePath { action, path }) => {
                 return Ok(hide_path_cli(&action, path.as_deref()));
-            }
-            SuHidden(self::SuHidden { action }) => {
-                return Ok(su_hidden_cli(&action));
             }
             OverlayStatus(_) => {
                 let status = crate::module::overlay_backend_status();
@@ -578,55 +566,6 @@ fn hide_path_cli(action: &str, path: Option<&str>) -> i32 {
     }
 }
 
-fn su_hidden_cli(action: &str) -> i32 {
-    match action {
-        "on" | "off" => {
-            let enable = action == "on";
-            let sql = format!(
-                "INSERT OR REPLACE INTO settings (key,value) VALUES('su_hidden',{})",
-                enable as i32
-            );
-            match db_exec_sql(&sql) {
-                Ok(_) => {
-                    if enable {
-                        println!("su-hidden: secure su enabled for next boot");
-                        println!("fixed su symlink (<magisk_tmp>/su) is removed; PATH su entries");
-                        println!("stay compatible with all shells including Termux.");
-                        println!("Granted apps can still run `su` normally; ungranted apps");
-                        println!("and detectors never see the su mount.");
-                    } else {
-                        println!("su-hidden: secure su disabled for next boot");
-                        println!("traditional ./magisk su links will be restored.");
-                    }
-                    0
-                }
-                Err(_) => {
-                    eprintln!("su-hidden: failed to save setting");
-                    1
-                }
-            }
-        }
-        "status" => {
-            match db_exec_sql("SELECT value FROM settings WHERE key='su_hidden'") {
-                Ok(lines) => {
-                    // Secure su mode is on by default until explicitly disabled.
-                    let disabled = lines.iter().any(|l| l.ends_with("=0"));
-                    let enabled = !disabled;
-                    println!("{}", if enabled { "enabled" } else { "disabled" });
-                    0
-                }
-                Err(_) => {
-                    eprintln!("su-hidden: failed to query setting");
-                    1
-                }
-            }
-        }
-        _ => {
-            eprintln!("Usage: magisk --su-hidden on|off|status");
-            1
-        }
-    }
-}
 
 pub fn magisk_main(argc: i32, argv: *mut *mut c_char) -> i32 {
     if argc < 2 {

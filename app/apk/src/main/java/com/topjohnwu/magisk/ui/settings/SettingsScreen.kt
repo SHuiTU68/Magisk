@@ -70,7 +70,7 @@ fun SettingsScreen(
             context.startActivity(LocaleSetting.localeSettingsIntent)
         },
         onLanguageSelected = viewModel::setLanguage,
-        onColorModeSelected = viewModel::setColorMode,
+        onNavigateToThemeSettings = dropUnlessResumed { viewModel.navigateToThemeSettings() },
         onUpdateChannelSelected = viewModel::setUpdateChannel,
         onOpenCustomUrlDialog = viewModel::openCustomChannelUrlDialog,
         onSaveCustomUrl = viewModel::saveCustomChannelUrl,
@@ -96,7 +96,6 @@ fun SettingsScreen(
         onNamespaceModeSelected = viewModel::setNamespaceMode,
         onNotificationModeSelected = viewModel::setNotificationMode,
         onToggleSuRestrict = viewModel::setSuRestrict,
-        onToggleSuSecure = viewModel::setSuSecure,
         onNavigateToExperimental = dropUnlessResumed { viewModel.navigateToExperimental() },
         onDismissDialog = viewModel::dismissDialog,
         modifier = modifier,
@@ -109,7 +108,7 @@ fun SettingsContent(
     uiState: SettingsUiState,
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
-    onColorModeSelected: (Int) -> Unit,
+    onNavigateToThemeSettings: () -> Unit,
     onUpdateChannelSelected: (Int) -> Unit,
     onOpenCustomUrlDialog: () -> Unit,
     onSaveCustomUrl: (String) -> Unit,
@@ -127,7 +126,6 @@ fun SettingsContent(
     onNamespaceModeSelected: (Int) -> Unit,
     onNotificationModeSelected: (Int) -> Unit,
     onToggleSuRestrict: (Boolean) -> Unit,
-    onToggleSuSecure: (Boolean) -> Unit,
     onNavigateToExperimental: () -> Unit,
     onDismissDialog: () -> Unit,
     modifier: Modifier = Modifier,
@@ -174,7 +172,7 @@ fun SettingsContent(
                         uiState = uiState,
                         onOpenSystemLocale = onOpenSystemLocale,
                         onLanguageSelected = onLanguageSelected,
-                        onColorModeSelected = onColorModeSelected,
+                        onNavigateToThemeSettings = onNavigateToThemeSettings,
                     )
                 }
                 if (uiState.hasRootSections) {
@@ -226,8 +224,7 @@ fun SettingsContent(
                             onNamespaceModeSelected = onNamespaceModeSelected,
                             onNotificationModeSelected = onNotificationModeSelected,
                             onToggleSuRestrict = onToggleSuRestrict,
-                            onToggleSuSecure = onToggleSuSecure,
-                        )
+                            )
                     }
                 }
             },
@@ -260,7 +257,7 @@ private fun CustomizationSection(
     uiState: SettingsUiState,
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
-    onColorModeSelected: (Int) -> Unit,
+    onNavigateToThemeSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.settings_customization))
@@ -291,13 +288,13 @@ private fun CustomizationSection(
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
         )
 
-        // Color Mode
-        val colorModes = stringArrayResource(CoreR.array.color_mode).asList()
-        SettingsDropdown(
-            title = stringResource(CoreR.string.settings_color_mode),
-            items = if (uiState.isDynamicColorSupported) colorModes else colorModes.drop(3),
-            selectedIndex = uiState.selectedColorModeIndex,
-            onSelectedIndexChange = onColorModeSelected
+        SettingsArrow(
+            title = stringResource(CoreR.string.settings_theme),
+            summary = stringResource(
+                if (uiState.themeSkin == "coui") CoreR.string.settings_theme_skin_coui
+                else CoreR.string.settings_theme_skin_material
+            ),
+            onClick = onNavigateToThemeSettings,
         )
     }
 }
@@ -487,7 +484,6 @@ private fun SuperuserSection(
     onNamespaceModeSelected: (Int) -> Unit,
     onNotificationModeSelected: (Int) -> Unit,
     onToggleSuRestrict: (Boolean) -> Unit,
-    onToggleSuSecure: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.superuser))
@@ -567,19 +563,6 @@ private fun SuperuserSection(
                 onCheckedChange = onToggleSuRestrict
             )
         }
-
-        HorizontalDivider(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-        )
-
-        // Secure su mode (default on, moved out of experimental features)
-        SettingsSwitch(
-            title = stringResource(CoreR.string.settings_su_hidden),
-            summary = stringResource(CoreR.string.settings_su_hidden_summary),
-            checked = uiState.suSecureEnabled,
-            onCheckedChange = onToggleSuSecure
-        )
     }
 }
 

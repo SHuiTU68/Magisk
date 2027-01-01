@@ -411,15 +411,9 @@ void ZygiskContext::app_specialize_pre() {
         ZLOGI("[%s] is on the denylist\n", process);
         flags |= DO_REVERT_UNMOUNT;
     } else {
-        // Apps without pre-granted root never need to see Magisk's runtime
-        // mounts (su, magisk, zygisk libraries). Force a runtime-only unmount
-        // while still injecting Zygisk modules normally.
-        const bool app_uid = to_app_id(args.app->uid) >= 10000;
-        const bool granted = (info_flags & +ZygiskStateFlags::ProcessGrantedRoot) != 0;
-        const bool manager = (info_flags & +ZygiskStateFlags::ProcessIsMagiskApp) != 0;
-        if (app_uid && !granted && !manager) {
-            flags |= DO_REVERT_UNMOUNT;
-        }
+        // Default su: only denylisted apps get their runtime mounts reverted.
+        // All other apps keep the su entry point so they can request root via
+        // the standard superuser authorization flow.
         if (fd >= 0) {
             run_modules_pre(module_fds);
         }

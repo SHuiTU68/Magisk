@@ -53,6 +53,8 @@ dependencies {
     implementation(libs.window.core)
     implementation(libs.material)
     implementation(libs.material.kolor)
+    implementation(libs.coui.material3)
+    implementation(libs.coui.icons)
 
     // Navigation3
     implementation(libs.navigation3.runtime)

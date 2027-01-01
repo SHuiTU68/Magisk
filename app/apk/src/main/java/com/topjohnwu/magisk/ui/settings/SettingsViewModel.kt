@@ -53,6 +53,10 @@ class SettingsViewModel : BaseViewModel() {
             selectedLanguageIndex = selectedLocaleIndex,
             selectedColorModeIndex = selectedColorIndex,
             isDynamicColorSupported = isDynamicColorSupported,
+            themeSkin = Config.themeSkin,
+            floatingBarEnabled = Config.floatingBar,
+            floatingBarCompact = Config.floatingBarCompact,
+            floatingBarAutoHide = Config.floatingBarAutoHide,
 
             selectedUpdateChannelIndex = updateIndex,
             isCustomChannel = isCustomChannel,
@@ -92,15 +96,30 @@ class SettingsViewModel : BaseViewModel() {
 
     fun refreshEnvironment() {
         _uiState.update { it.withEnvironment() }
-        viewModelScope.launch {
-            val enabled = withContext(Dispatchers.IO) {
-                runCatching { Shell.cmd("magisk --su-hidden status").exec() }
-                    .getOrNull()
-                    ?.out
-                    ?.firstOrNull() != "disabled"
-            }
-            _uiState.update { it.copy(suSecureEnabled = enabled) }
-        }
+    }
+
+    fun setThemeSkin(skin: String) {
+        Config.themeSkin = skin
+        ThemeState.themeSkin = skin
+        _uiState.update { it.copy(themeSkin = skin) }
+    }
+
+    fun setFloatingBar(enabled: Boolean) {
+        Config.floatingBar = enabled
+        ThemeState.floatingBar = enabled
+        _uiState.update { it.copy(floatingBarEnabled = enabled) }
+    }
+
+    fun setFloatingBarCompact(enabled: Boolean) {
+        Config.floatingBarCompact = enabled
+        ThemeState.floatingBarCompact = enabled
+        _uiState.update { it.copy(floatingBarCompact = enabled) }
+    }
+
+    fun setFloatingBarAutoHide(enabled: Boolean) {
+        Config.floatingBarAutoHide = enabled
+        ThemeState.floatingBarAutoHide = enabled
+        _uiState.update { it.copy(floatingBarAutoHide = enabled) }
     }
 
     fun setColorMode(index: Int) {
@@ -220,6 +239,10 @@ class SettingsViewModel : BaseViewModel() {
         navigateTo(Route.Experimental)
     }
 
+    fun navigateToThemeSettings() {
+        navigateTo(Route.ThemeSettings)
+    }
+
     fun setSuAuth(enabled: Boolean) {
         Config.suAuth = enabled
         _uiState.update { it.copy(suAuthEnabled = enabled) }
@@ -243,20 +266,6 @@ class SettingsViewModel : BaseViewModel() {
     fun setSuRestrict(enabled: Boolean) {
         Config.suRestrict = enabled
         _uiState.update { it.copy(suRestrictEnabled = enabled) }
-    }
-
-    fun setSuSecure(enabled: Boolean) {
-        _uiState.update { it.copy(suSecureEnabled = enabled) }
-        viewModelScope.launch {
-            val cmd = if (enabled) "magisk --su-hidden on" else "magisk --su-hidden off"
-            val ok = withContext(Dispatchers.IO) {
-                runCatching { Shell.cmd(cmd).exec() }.getOrNull()?.isSuccess == true
-            }
-            if (!ok) {
-                _uiState.update { it.copy(suSecureEnabled = !enabled) }
-                AppContext.toast(CoreR.string.settings_su_hidden_failed, Toast.LENGTH_SHORT)
-            }
-        }
     }
 
     fun dismissDialog() {

@@ -160,10 +160,9 @@ impl MagiskD {
         let avc_spoof_enabled = self.get_db_setting(DbEntryKey::AvcSpoof) != 0;
         crate::kmod::apply_avc_spoof(avc_spoof_enabled);
 
-        // Secure su mode (default on): remove the fixed su link from the
-        // Magisk tmpfs root and move it into the randomized internal dir.
-        // PATH su entries still resolve for granted apps.
-        crate::module::apply_su_hidden(self.get_db_setting(DbEntryKey::SuHidden) != 0);
+        // Default su: ensure the canonical <magisk_tmp>/su link exists and
+        // clean up any relocated su link from earlier builds.
+        crate::module::ensure_su_link();
 
         exec_common_scripts(cstr!("post-fs-data"));
         self.zygisk_enabled.store(

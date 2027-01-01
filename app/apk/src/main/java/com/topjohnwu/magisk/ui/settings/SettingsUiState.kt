@@ -26,6 +26,10 @@ data class SettingsUiState(
     val selectedLanguageIndex: Int = 0,
     val selectedColorModeIndex: Int = 0,
     val isDynamicColorSupported: Boolean = false,
+    val themeSkin: String = "coui",
+    val floatingBarEnabled: Boolean = true,
+    val floatingBarCompact: Boolean = false,
+    val floatingBarAutoHide: Boolean = false,
 
     // App Settings Section
     val selectedUpdateChannelIndex: Int = 0,
@@ -48,7 +52,6 @@ data class SettingsUiState(
     val selectedNamespaceModeIndex: Int = 0,
     val selectedNotificationModeIndex: Int = 0,
     val suRestrictEnabled: Boolean = false,
-    val suSecureEnabled: Boolean = true,
 
     // Active Modal Dialog
     val activeDialog: SettingsDialog? = null,

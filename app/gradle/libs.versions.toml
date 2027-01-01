@@ -11,7 +11,8 @@ lifecycle = "2.11.0"
 compose-ui = "1.12.1"
 compose-m3 = "1.5.0"
 material-kolor = "5.0.1"
-navigation3 = "1.1.7"
+coui = "17.0.2-alpha2"
+navigation3 = "1.2.1"
 navigationevent = "1.1.2"
 wire = "7.0.3"
 
@@ -68,6 +69,8 @@ navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", ver
 navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
 navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "navigationevent" }
 material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "material-kolor" }
+coui-material3 = { module = "com.github.itoseo.coui-kit:coui-material3", version.ref = "coui" }
+coui-icons = { module = "com.github.itoseo.coui-kit:coui-icons", version.ref = "coui" }
 
 # For build-logic
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "android" }

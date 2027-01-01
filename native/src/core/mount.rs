@@ -332,9 +332,9 @@ fn hide_path_matches(path: &str, hide_paths: &[&str]) -> bool {
     })
 }
 
-// Mounts that provide su / magisk binaries must never be unmounted from the
-// daemon's own namespace or from granted apps due to hide_paths. Ungranted apps
-// still lose them via the dedicated is_magisk_mount() branch in revert_unmount.
+// Mounts that provide su / magisk binaries must never be unmounted due to
+// hide_paths or root-token cleanup. Denylisted apps still lose them via the
+// dedicated is_magisk_mount() branch in revert_unmount.
 pub(crate) fn is_root_runtime_mount(info: &MountInfo) -> bool {
     let tmp = get_magisk_tmp();
     if !tmp.is_empty() && is_under(&info.target, tmp.as_str()) {
@@ -362,12 +362,31 @@ fn mount_option_paths(info: &MountInfo) -> Vec<&str> {
     out
 }
 
-fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
-    if hide_paths.is_empty() || is_root_runtime_mount(info) {
+fn contains_root_token(path: &str) -> bool {
+    path.contains("/adb/modules") || path.contains("/data/adb")
+}
+
+/// Any mount record that leaks a root-managed path token in its root, source
+/// or overlay layer options. This is the direct signal used by detectors for
+/// "root-managed mount token" and "isolated process mount" checks.
+pub(crate) fn is_root_token_mount(info: &MountInfo) -> bool {
+    if is_root_runtime_mount(info) {
         return false;
     }
-    // Match every path-bearing mount field, plus overlay layer options, so that
-    // root/target/source/lowerdir leaks are all covered by the same setting.
+    contains_root_token(&info.root)
+        || contains_root_token(&info.source)
+        || mount_option_paths(info)
+            .iter()
+            .any(|p| contains_root_token(p))
+}
+
+/// Whether any user-configured hidden path matches this mount record, ignoring
+/// the runtime mount exemption (checked by callers). Any absolute directory is
+/// supported, not just /data/adb.
+pub(crate) fn matches_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
+    if hide_paths.is_empty() {
+        return false;
+    }
     hide_path_matches(&info.root, hide_paths)
         || hide_path_matches(&info.target, hide_paths)
         || hide_path_matches(&info.source, hide_paths)
@@ -376,28 +395,37 @@ fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
             .any(|p| hide_path_matches(p, hide_paths))
 }
 
-/// Mounts that expose a module path (root=/adb/modules...) in a root-managed
-/// mount record, or explicitly match a user-configured hidden path.
-pub(crate) fn is_exposed_mount(info: &MountInfo, hide_paths: &[&str]) -> bool {
-    is_revealing_module_mount(info) || is_hidden_path(info, hide_paths)
+fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
+    !is_root_runtime_mount(info) && matches_hidden_path(info, hide_paths)
 }
 
-// Decide which mounts must be removed from an unprivileged app's mount
-// namespace. Only Magisk's own runtime mounts (the Magisk tmpfs itself and
-// the injected su/magisk/resetprop/zygisk libraries under runtime dirs) are
-// removed. Module content mounts - fonts, theme overlays, configs, and the
-// read-only OverlayFS views created in module.rs - are left completely
-// untouched so fonts and theme modules keep working inside denylisted apps,
-// unless the user explicitly hides them via the hide_paths setting.
-fn should_unmount_mount(info: &MountInfo, magisk_tmp: &str, hide_paths: &[&str]) -> bool {
+/// Mounts that expose a root-managed token (root=/adb/modules..., overlay
+/// lowerdir=/data/adb/...) or explicitly match a user-configured hidden path.
+pub(crate) fn is_exposed_mount(info: &MountInfo, hide_paths: &[&str]) -> bool {
+    is_revealing_module_mount(info) || is_root_token_mount(info) || is_hidden_path(info, hide_paths)
+}
+
+// Decide which mounts must be removed from a denylisted app's mount namespace.
+// Magisk's own runtime mounts and root-token exposing records are removed;
+// neutral module content mounts stay so themes/fonts keep working unless the
+// user explicitly hides their directory via hide_paths.
+fn should_unmount_mount(
+    info: &MountInfo,
+    magisk_tmp: &str,
+    hide_paths: &[&str],
+    include_runtime: bool,
+) -> bool {
+    if is_root_runtime_mount(info) && !include_runtime {
+        return false;
+    }
     // Never unmount the Magisk tmpfs itself; su and magisk binaries live on it.
     if !magisk_tmp.is_empty() && info.target != magisk_tmp && is_under(&info.target, magisk_tmp) {
         return true;
     }
-    if is_revealing_module_mount(info) || is_hidden_path(info, hide_paths) {
+    if is_revealing_module_mount(info) || is_root_token_mount(info) || is_hidden_path(info, hide_paths) {
         return true;
     }
-    is_magisk_runtime_dir(&info.target) && is_magisk_mount(info)
+    include_runtime && is_magisk_runtime_dir(&info.target) && is_magisk_mount(info)
 }
 
 // Newline-joined hide path list for C++ callers living in the daemon (or any
@@ -410,6 +438,20 @@ pub fn get_hide_paths_rs() -> String {
 }
 
 pub fn revert_unmount(pid: i32, hide_paths: &str) {
+    unmount_app_exposures(pid, hide_paths, true);
+}
+
+/// Apply only user-configured hidden paths and root-token scrub for apps that
+/// are NOT on the denylist, so su stays available for normal authorization
+/// while arbitrary hidden directories are still masked from every app.
+pub fn revert_hidden_paths(pid: i32, hide_paths: &str) {
+    if hide_paths.trim().is_empty() {
+        return;
+    }
+    unmount_app_exposures(pid, hide_paths, false);
+}
+
+fn unmount_app_exposures(pid: i32, hide_paths: &str, include_runtime: bool) {
     let hide_paths: Vec<&str> = hide_paths
         .lines()
         .map(str::trim)
@@ -427,11 +469,10 @@ pub fn revert_unmount(pid: i32, hide_paths: &str) {
     let magisk_tmp = get_magisk_tmp();
     let magisk_tmp = magisk_tmp.as_str();
 
-    // Whitelist semantics: unmount only Magisk runtime mounts and keep every
-    // other mount (module content, overlays, mirror mounts) in place so
-    // themes/fonts keep working in denylisted apps.
+    // Whitelist semantics: unmount only Magisk runtime/root-token mounts and
+    // user hidden paths, keeping neutral module content mounts in place.
     for info in parse_mount_info("self") {
-        if should_unmount_mount(&info, magisk_tmp, &hide_paths) {
+        if should_unmount_mount(&info, magisk_tmp, &hide_paths, include_runtime) {
             targets.push(info.target);
         } else if is_magisk_mount(&info) {
             debug!("denylist: keeping module mount ({})", info.target);

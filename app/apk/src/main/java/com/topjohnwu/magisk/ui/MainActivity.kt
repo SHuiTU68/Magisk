@@ -33,7 +33,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.SinglePaneSceneStrategy
+import androidx.navigation3.scene.rememberNavigationEventState
+import androidx.navigation3.scene.rememberSceneState
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.ui.NavDisplay
+import androidx.navigationevent.compose.NavigationBackHandler
 import com.topjohnwu.magisk.R
 import com.topjohnwu.magisk.arch.VMFactory
 import com.topjohnwu.magisk.core.Config
@@ -58,6 +63,8 @@ import com.topjohnwu.magisk.ui.navigation.Route
 import com.topjohnwu.magisk.ui.navigation.rememberNavigator
 import com.topjohnwu.magisk.ui.settings.ExperimentalScreen
 import com.topjohnwu.magisk.ui.settings.ExperimentalViewModel
+import com.topjohnwu.magisk.ui.settings.SettingsViewModel
+import com.topjohnwu.magisk.ui.settings.ThemeSettingsScreen
 import com.topjohnwu.magisk.ui.webui.WebUiScreen
 import com.topjohnwu.magisk.ui.superuser.SuperuserDetailScreen
 import com.topjohnwu.magisk.ui.superuser.SuperuserGrantScreen
@@ -131,26 +138,12 @@ class MainActivity : ComponentActivity(), SplashScreenHost {
                     CompositionLocalProvider(LocalNavigator provides navigator) {
                         HandleFlashIntent(navigator)
 
-                        NavDisplay(
+                        val decoratedEntries = rememberDecoratedNavEntries(
                             backStack = navigator.backStack,
-                            onBack = { navigator.pop() },
                             entryDecorators = listOf(
                                 rememberSaveableStateHolderNavEntryDecorator(),
                                 rememberViewModelStoreNavEntryDecorator<Any>()
                             ),
-                            // Start/End follow the layout direction, so RTL slides the other way
-                            transitionSpec = {
-                                slideIntoContainer(SlideDirection.Start) togetherWith
-                                    slideOutOfContainer(SlideDirection.Start)
-                            },
-                            popTransitionSpec = {
-                                slideIntoContainer(SlideDirection.End) togetherWith
-                                    slideOutOfContainer(SlideDirection.End)
-                            },
-                            predictivePopTransitionSpec = {
-                                slideIntoContainer(SlideDirection.End) togetherWith
-                                    slideOutOfContainer(SlideDirection.End)
-                            },
                             entryProvider = entryProvider {
                                 entry<Route.Main> {
                                     val superuserVm: SuperuserViewModel = viewModel(
@@ -227,6 +220,13 @@ class MainActivity : ComponentActivity(), SplashScreenHost {
                                 entry<Route.WebUi> { key ->
                                     WebUiScreen(key = key, onBack = { navigator.pop() })
                                 }
+                                entry<Route.ThemeSettings> {
+                                    val vm: SettingsViewModel = viewModel(factory = VMFactory)
+                                    ThemeSettingsScreen(
+                                        viewModel = vm,
+                                        onBack = { navigator.pop() },
+                                    )
+                                }
                                 entry<Route.Experimental> { _ ->
                                     val vm: ExperimentalViewModel = viewModel(factory = VMFactory)
                                     ExperimentalScreen(
@@ -235,6 +235,41 @@ class MainActivity : ComponentActivity(), SplashScreenHost {
                                     )
                                 }
                             }
+                        )
+                        // Predictive back gesture: drive NavDisplay's scene state from
+                        // NavigationEvent so swiping back previews the previous screen.
+                        val sceneState = rememberSceneState(
+                            entries = decoratedEntries,
+                            sceneStrategies = listOf(SinglePaneSceneStrategy()),
+                            onBack = { navigator.pop() },
+                        )
+                        val gestureState = rememberNavigationEventState(sceneState)
+                        NavigationBackHandler(
+                            state = gestureState,
+                            isBackEnabled = sceneState.currentScene.previousEntries.isNotEmpty(),
+                            onBackCompleted = {
+                                repeat(decoratedEntries.size -
+                                    sceneState.currentScene.previousEntries.size) {
+                                    navigator.pop()
+                                }
+                            },
+                        )
+                        NavDisplay(
+                            sceneState = sceneState,
+                            navigationEventState = gestureState,
+                            // Start/End follow the layout direction, so RTL slides the other way
+                            transitionSpec = {
+                                slideIntoContainer(SlideDirection.Start) togetherWith
+                                    slideOutOfContainer(SlideDirection.Start)
+                            },
+                            popTransitionSpec = {
+                                slideIntoContainer(SlideDirection.End) togetherWith
+                                    slideOutOfContainer(SlideDirection.End)
+                            },
+                            predictivePopTransitionSpec = {
+                                slideIntoContainer(SlideDirection.End) togetherWith
+                                    slideOutOfContainer(SlideDirection.End)
+                            },
                         )
                     }
                     MainActivityDialogs(
