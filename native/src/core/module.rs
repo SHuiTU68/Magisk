@@ -1390,11 +1390,13 @@ fn mount_sanitized_overlay(target: &str, layer_dirs: &[String]) -> bool {
     }
 }
 
-// Secure su mode: remove the fixed `<magisk_tmp>/su` symlink (the classic
-// /sbin/su or /debug_ramdisk/su detection path) and place the su applet link
-// inside the randomized per-boot internal directory instead. PATH entries
-// injected by inject_magisk_bins() point at that internal link, so pre-granted
-// apps can still execute `su` normally while ungranted apps never see it.
+// Secure su mode: keep the fixed `<magisk_tmp>/su` compatibility link so the
+// manager (libsu) and every pre-granted app can always resolve `su`, while also
+// providing a randomized internal su link. Security does NOT come from deleting
+// the compatibility link: access is enforced by magiskd's superuser grant table,
+// and `revert_unmount()` removes the su/runtime mounts from ungranted app
+// namespaces. Deleting `<magisk_tmp>/su` broke libsu and existing root apps
+// without hiding anything from a root-capable caller.
 pub fn apply_su_hidden(enable: bool) {
     let tmp = get_magisk_tmp();
     if tmp.is_empty() {
@@ -1406,17 +1408,16 @@ pub fn apply_su_hidden(enable: bool) {
     let mut intl_buf = cstr::buf::default();
     let intl_su = intl_buf.append_path(tmp).append_path(intl_path("su"));
     let _ = || -> LoggedResult<()> {
+        if !su_link.exists() {
+            su_link.create_symlink_to(cstr!("./magisk"))?;
+        }
         if enable {
-            su_link.remove().ok();
             if !intl_su.exists() {
                 intl_su.create_symlink_to(cstr!("../magisk"))?;
             }
-            info!("su_hidden: fixed su link removed; secure su active in internal directory");
+            info!("su_hidden: secure su active (grant-enforced, runtime mounts hidden from ungranted apps)");
         } else {
             intl_su.remove().ok();
-            if !su_link.exists() {
-                su_link.create_symlink_to(cstr!("./magisk"))?;
-            }
         }
         Ok(())
     }();
@@ -1429,6 +1430,9 @@ fn is_safe_to_unexpose(info: &base::MountInfo, hide_paths: &[&str]) -> bool {
         "/", "/system", "/vendor", "/product", "/system_ext", "/data", "/apex", "/mnt",
     ];
     if info.root == "/" || PROTECTED.contains(&info.target.as_str()) {
+        return false;
+    }
+    if crate::mount::is_root_runtime_mount(info) {
         return false;
     }
     is_exposed_mount(info, hide_paths)

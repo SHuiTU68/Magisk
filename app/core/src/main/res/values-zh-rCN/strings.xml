@@ -157,7 +157,7 @@
     <string name="settings_avc_spoof">AVC 日志伪装</string>
     <string name="settings_avc_spoof_summary">将 Magisk 域的 SELinux 拒绝日志伪装为普通应用（priv_app），默认开启</string>
     <string name="settings_su_hidden">安全 su 模式</string>
-    <string name="settings_su_hidden_summary">移除固定路径的 su 软链（/sbin/su、/debug_ramdisk/su），已授权应用（含 Termux）仍可通过 PATH 中的 su 正常获取 root，未授权应用和检测工具看不到 su。首次在 Termux 使用请先到「超级用户」页授权 Termux。默认开启，重启生效。</string>
+    <string name="settings_su_hidden_summary">保留管理器与已授权应用（含 Termux）正常获取 root，同时仅对未授权应用隐藏 su/运行时挂载并清理 mountinfo 暴露。权限由超级用户授权表强制校验。默认开启，重启生效。</string>
     <string name="settings_su_hidden_failed">更新安全 su 模式失败</string>
     <string name="settings_hide_paths">隐藏挂载路径</string>
     <string name="settings_hide_paths_summary">匹配挂载记录的 root、target、source 与 OverlayFS lowerdir（/data/adb 与 /adb 自动等价），同时从应用命名空间和 init 命名空间清理。应填 /adb/modules 等挂载路径；填写应用数据目录不会隐藏应用包本身。可用 magisk --hide-path diag 检查残留。</string>
@@ -178,8 +178,6 @@
     <string name="settings_su_restrict_summary">默认限制新的超级用户应用。警告，这会破坏大多数应用，不建议启用。</string>
     <string name="settings_customization">个性化</string>
     <string name="settings_color_mode">主题颜色</string>
-    <string name="settings_coui_theme">COUI 现代主题</string>
-    <string name="settings_coui_theme_summary">采用 ColorOS 17 凝光视效：分层卡片、弹性动效与自适应 COUI 配色（Android 12 及以上）</string>
     <string name="color_mode_system">跟随系统</string>
     <string name="color_mode_light">浅色主题</string>
     <string name="color_mode_dark">深色主题</string>

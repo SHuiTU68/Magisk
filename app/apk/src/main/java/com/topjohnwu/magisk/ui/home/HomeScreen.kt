@@ -60,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
@@ -85,6 +86,10 @@ import com.topjohnwu.magisk.core.ktx.reboot
 import com.topjohnwu.magisk.core.model.UpdateInfo
 import com.topjohnwu.magisk.ui.MainActivity
 import com.topjohnwu.magisk.ui.component.AdaptiveColumns
+import com.topjohnwu.magisk.ui.component.FinaCard
+import com.topjohnwu.magisk.ui.component.FinaDetailRow
+import com.topjohnwu.magisk.ui.component.FinaMetricTile
+import com.topjohnwu.magisk.ui.component.FinaStatusTag
 import com.topjohnwu.magisk.ui.component.LoadingDialog
 import com.topjohnwu.magisk.ui.component.MagiskDialog
 import com.topjohnwu.magisk.ui.component.MarkdownTextAsync
@@ -189,7 +194,22 @@ fun HomeScreen(
         modifier = modifier,
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(CoreR.string.section_home)) },
+                title = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(CoreR.drawable.ic_magisk_outline),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = stringResource(CoreR.string.section_home),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
                 scrollBehavior = scrollBehavior,
                 actions = {
                     if (Info.env.isActive) {
@@ -227,7 +247,7 @@ fun HomeScreen(
                     end = 16.dp,
                     bottom = padding.calculateBottomPadding() + 12.dp,
                 ),
-            spacing = 12.dp,
+            spacing = 16.dp,
             first = {
                 if (uiState.isNoticeVisible) {
                     NoticeCard(onHide = viewModel::hideNotice)
@@ -379,10 +399,9 @@ private fun NoticeCard(
     onHide: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
+    FinaCard(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
     ) {
         Row(
             modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 6.dp, end = 6.dp),
@@ -431,6 +450,7 @@ private fun InstallButton(
     if (isPrimary) {
         Button(
             onClick = onClick,
+            shape = MaterialTheme.shapes.extraLarge,
             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
             modifier = modifier,
         ) {
@@ -439,6 +459,7 @@ private fun InstallButton(
     } else {
         FilledTonalButton(
             onClick = onClick,
+            shape = MaterialTheme.shapes.extraLarge,
             contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
             modifier = modifier,
         ) {
@@ -462,15 +483,11 @@ private fun CoreCard(
         HomeViewModel.State.LOADING -> null
     }
 
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
+    FinaCard(modifier = modifier) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
+                .padding(20.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -478,30 +495,47 @@ private fun CoreCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(
-                    painter = painterResource(CoreR.drawable.ic_magisk_outline),
-                    contentDescription = null,
-                    tint = if (isInstalled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                    modifier = Modifier.size(48.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(
+                            if (isInstalled) MaterialTheme.colorScheme.primaryContainer
+                            else MaterialTheme.colorScheme.surfaceContainerHighest
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(CoreR.drawable.ic_magisk_outline),
+                        contentDescription = null,
+                        tint = if (isInstalled) MaterialTheme.colorScheme.onPrimaryContainer
+                        else MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
                 Spacer(Modifier.width(16.dp))
                 Column {
                     Text(
                         text = stringResource(CoreR.string.magisk),
                         style = MaterialTheme.typography.titleLarge
                     )
-                    Text(
+                    Spacer(Modifier.height(4.dp))
+                    FinaStatusTag(
                         text = if (isInstalled) {
                             version.ifEmpty { stringResource(CoreR.string.not_available) }
                         } else {
                             stringResource(CoreR.string.not_installed)
                         },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isInstalled) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                        containerColor = if (isInstalled) {
+                            MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.error
-                        }
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                        contentColor = if (isInstalled) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        },
                     )
                 }
             }
@@ -533,15 +567,11 @@ private fun AppCard(
         else -> null
     }
 
-    Card(
-        modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
+    FinaCard(modifier = modifier) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp)
+                .padding(20.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -549,12 +579,20 @@ private fun AppCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_manager),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(48.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_manager),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
                     Spacer(Modifier.width(16.dp))
                     Text(
                         text = stringResource(CoreR.string.home_app_title),
@@ -573,10 +611,10 @@ private fun AppCard(
             Spacer(Modifier.height(16.dp))
 
             if (state != HomeViewModel.State.LOADING) {
-                AppDetailRow(label = stringResource(CoreR.string.home_latest_version), value = remoteVersion)
+                FinaDetailRow(label = stringResource(CoreR.string.home_latest_version), value = remoteVersion)
             }
-            AppDetailRow(label = stringResource(CoreR.string.home_installed_version), value = version)
-            AppDetailRow(label = stringResource(CoreR.string.home_package), value = LocalContext.current.packageName)
+            FinaDetailRow(label = stringResource(CoreR.string.home_installed_version), value = version)
+            FinaDetailRow(label = stringResource(CoreR.string.home_package), value = LocalContext.current.packageName)
 
             if (progress in 1..99) {
                 Spacer(Modifier.height(8.dp))
@@ -586,31 +624,6 @@ private fun AppCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun AppDetailRow(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
     }
 }
 
@@ -631,11 +644,8 @@ private fun StatusCard(
         )
     )
 
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
+    val icons = listOf(Icons.Default.Security, Icons.Default.Memory)
+    FinaCard(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -643,29 +653,19 @@ private fun StatusCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             statuses.forEachIndexed { index, info ->
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = info.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = info.status,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                FinaMetricTile(
+                    label = info.label,
+                    value = info.status,
+                    icon = icons.getOrNull(index),
+                    modifier = Modifier.weight(1f),
+                    valueColor = if (info.status == stringResource(CoreR.string.enabled) ||
+                        info.status == stringResource(CoreR.string.yes)
+                    ) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
                 if (index < statuses.lastIndex) {
                     VerticalDivider(
                         thickness = 0.5.dp,
-                        modifier = Modifier.padding(vertical = 12.dp),
+                        modifier = Modifier.padding(vertical = 16.dp),
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                     )
                 }
@@ -679,12 +679,8 @@ private fun SupportCard(
     onLinkClicked: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+    FinaCard(modifier = modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(20.dp)) {
             Text(
                 text = stringResource(CoreR.string.home_support_content),
                 style = MaterialTheme.typography.bodyMedium,
@@ -698,6 +694,7 @@ private fun SupportCard(
             ) {
                 FilledTonalButton(
                     onClick = { onLinkClicked(Const.Url.PATREON_URL) },
+                    shape = MaterialTheme.shapes.extraLarge,
                     contentPadding = ButtonDefaults.ButtonWithIconContentPadding
                 ) {
                     Icon(
@@ -713,6 +710,7 @@ private fun SupportCard(
                 }
                 FilledTonalButton(
                     onClick = { onLinkClicked("https://paypal.me/magiskdonate") },
+                    shape = MaterialTheme.shapes.extraLarge,
                     contentPadding = ButtonDefaults.ButtonWithIconContentPadding
                 ) {
                     Icon(
@@ -763,11 +761,7 @@ private fun DevelopersCard(
     onLinkClicked: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-    ) {
+    FinaCard(modifier = modifier.fillMaxWidth()) {
         Column {
             developers.forEachIndexed { index, dev ->
                 Row(

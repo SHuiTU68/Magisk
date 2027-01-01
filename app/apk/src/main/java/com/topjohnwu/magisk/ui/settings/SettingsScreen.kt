@@ -71,7 +71,6 @@ fun SettingsScreen(
         },
         onLanguageSelected = viewModel::setLanguage,
         onColorModeSelected = viewModel::setColorMode,
-        onToggleCouiTheme = viewModel::setCouiTheme,
         onUpdateChannelSelected = viewModel::setUpdateChannel,
         onOpenCustomUrlDialog = viewModel::openCustomChannelUrlDialog,
         onSaveCustomUrl = viewModel::saveCustomChannelUrl,
@@ -111,7 +110,6 @@ fun SettingsContent(
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
     onColorModeSelected: (Int) -> Unit,
-    onToggleCouiTheme: (Boolean) -> Unit,
     onUpdateChannelSelected: (Int) -> Unit,
     onOpenCustomUrlDialog: () -> Unit,
     onSaveCustomUrl: (String) -> Unit,
@@ -177,7 +175,6 @@ fun SettingsContent(
                         onOpenSystemLocale = onOpenSystemLocale,
                         onLanguageSelected = onLanguageSelected,
                         onColorModeSelected = onColorModeSelected,
-                        onToggleCouiTheme = onToggleCouiTheme,
                     )
                 }
                 if (uiState.hasRootSections) {
@@ -264,13 +261,12 @@ private fun CustomizationSection(
     onOpenSystemLocale: () -> Unit,
     onLanguageSelected: (Int) -> Unit,
     onColorModeSelected: (Int) -> Unit,
-    onToggleCouiTheme: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     SmallTitle(text = stringResource(CoreR.string.settings_customization))
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         if (uiState.useLocaleManager) {
@@ -303,20 +299,6 @@ private fun CustomizationSection(
             selectedIndex = uiState.selectedColorModeIndex,
             onSelectedIndexChange = onColorModeSelected
         )
-
-        if (uiState.isDynamicColorSupported) {
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-
-            SettingsSwitch(
-                title = stringResource(CoreR.string.settings_coui_theme),
-                summary = stringResource(CoreR.string.settings_coui_theme_summary),
-                checked = uiState.couiThemeEnabled,
-                onCheckedChange = onToggleCouiTheme
-            )
-        }
     }
 }
 
@@ -336,7 +318,7 @@ private fun AppSettingsSection(
     SmallTitle(text = stringResource(CoreR.string.home_app_title))
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         // Update Channel
@@ -428,7 +410,7 @@ private fun MagiskSection(
     SmallTitle(text = stringResource(CoreR.string.magisk))
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         // Systemless Hosts
@@ -511,7 +493,7 @@ private fun SuperuserSection(
     SmallTitle(text = stringResource(CoreR.string.superuser))
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         // Authentication

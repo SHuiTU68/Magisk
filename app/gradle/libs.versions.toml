@@ -9,11 +9,11 @@ retrofit = "3.0.0"
 room = "2.8.5"
 lifecycle = "2.11.0"
 compose-ui = "1.12.1"
-compose-m3 = "1.4.0"
+compose-m3 = "1.5.0"
+material-kolor = "5.0.1"
 navigation3 = "1.1.7"
 navigationevent = "1.1.2"
 wire = "7.0.3"
-coui = "17.0.3"
 
 [libraries]
 commons-compress = { module = "org.apache.commons:commons-compress", version = "1.28.0" }
@@ -67,9 +67,7 @@ lifecycle-viewmodel-navigation3 = { module = "androidx.lifecycle:lifecycle-viewm
 navigation3-runtime = { module = "androidx.navigation3:navigation3-runtime", version.ref = "navigation3" }
 navigation3-ui = { module = "androidx.navigation3:navigation3-ui", version.ref = "navigation3" }
 navigationevent-compose = { module = "androidx.navigationevent:navigationevent-compose", version.ref = "navigationevent" }
-
-# COUI (ColorOS 17 design system, Material 3 adapter)
-coui-material3 = { module = "io.github.itoseo:coui-material3", version.ref = "coui" }
+material-kolor = { module = "com.materialkolor:material-kolor", version.ref = "material-kolor" }
 
 # For build-logic
 android-gradle-plugin = { module = "com.android.tools.build:gradle", version.ref = "android" }

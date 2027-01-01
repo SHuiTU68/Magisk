@@ -81,7 +81,7 @@ fun ExperimentalScreen(
             SmallTitle(text = stringResource(CoreR.string.settings_experimental_title))
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
@@ -97,7 +97,7 @@ fun ExperimentalScreen(
             SmallTitle(text = stringResource(CoreR.string.settings_hide_paths))
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = MaterialTheme.shapes.large,
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),

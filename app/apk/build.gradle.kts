@@ -52,7 +52,7 @@ dependencies {
     implementation(libs.compose.material3.adaptive.navigation.suite)
     implementation(libs.window.core)
     implementation(libs.material)
-    implementation(libs.coui.material3)
+    implementation(libs.material.kolor)
 
     // Navigation3
     implementation(libs.navigation3.runtime)

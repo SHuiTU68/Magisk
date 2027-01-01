@@ -102,8 +102,9 @@ isolated 服务沿用 init 的挂载命名空间，不经过 Zygisk 的 `unshare
 ### 5. 自定义隐藏路径（hide_paths）
 
 数据库版本升至 14，新增 `hide_paths(path TEXT PRIMARY KEY)` 表。现在匹配范围扩大到挂载
-记录的 **`root`、`target`、`source` 以及 `lowerdir`/`upperdir`/`workdir` 选项**，并自动
-兼容 `/data/adb` ↔ `/adb` 路径别名；命中后同时从应用命名空间与 init 命名空间清理：
+记录的 **`root`、`target`、`source` 以及 `lowerdir`/`upperdir`/`workdir` 选项**，采用严格
+路径前缀匹配（避免 `/bin`、`/adb` 这类宽泛词误伤 su 注入层），并自动兼容 `/data/adb` ↔
+`/adb` 路径别名；命中后同时从应用命名空间与 init 命名空间清理：
 
 ```sh
 magisk --hide-path ls
@@ -133,16 +134,18 @@ magisk --su-hidden on|off|status
 
 已提升到主设置页「超级用户」分区（不再是实验性选项），默认开启，重启生效：
 
-- `apply_su_hidden()` 移除 Magisk tmpfs 根目录的固定 `su` 软链（`/sbin/su`、
-  `/debug_ramdisk/su` 等检测路径不再存在），并在每次启动随机命名的内部目录中保留
-  `su -> ../magisk` 作为内部入口；
+- `apply_su_hidden()` **保留** Magisk tmpfs 根目录的固定 `su -> ./magisk` 兼容软链，
+  同时在每次启动随机命名的内部目录中保留 `su -> ../magisk` 内部入口。删除固定软链会
+  直接破坏 libsu 初始化与既有授权应用，且对已有 root 权限的检测者并无隐藏效果；
 - `inject_magisk_bins()` 仍把 `su` 注入 `/system/bin`、`/vendor/bin` 等 PATH 目录，
-  并保持标准 `./magisk` 相对链接目标，确保 Termux 等自定义 PATH 环境完全兼容；
+  保持标准 `./magisk` 相对链接目标，确保 Termux 等自定义 PATH 环境完全兼容；
 - **已预授权 root 的应用与 Magisk 管理器**不会执行 `revert_unmount()`，PATH 中的 `su`
   照常可用，执行 `su` 正常获取 root；Termux 首次使用需先在「超级用户」页授权；
 - **未授权应用与 isolated 进程**由 `revert_unmount()` 卸载 `/system/bin` 等运行时目录的
   Magisk 挂载（Magic Mount tmpfs 或 OverlayFS 视图），根本看不到 `su`；
-- 关闭（`magisk --su-hidden off`）后恢复 `<magisk_tmp>/su` 固定软链。
+- `hide_paths` 的子串匹配与 init 命名空间清理现在会主动跳过 su/运行时挂载
+  （`is_root_runtime_mount()`），且 Magisk tmpfs 根目录本身永不卸载，避免隐藏路径误杀 root；
+- 关闭（`magisk --su-hidden off`）后移除内部目录中的 `su` 入口，仅保留固定兼容软链。
 
 > 仍然存在的能力边界：如果某个目录因为设备已有子挂载或内核限制不能挂载 OverlayFS，
 > 该目录会回退到 Magic Mount，其 `/adb/modules` 挂载记录仍可能被内核级检测看到；彻底的

@@ -322,13 +322,26 @@ fn hide_path_matches(path: &str, hide_paths: &[&str]) -> bool {
     let aliases = hide_path_aliases(path);
     hide_paths.iter().any(|hide| {
         let hide = hide.trim_end_matches('/');
-        if hide.is_empty() {
+        if hide.is_empty() || !hide.starts_with('/') {
             return false;
         }
-        aliases
-            .iter()
-            .any(|p| is_under(p.as_str(), hide) || p.contains(hide))
+        // Strict path-prefix matching only. Substring matching would let a
+        // broad hide path such as "/bin" or "/adb" hit unrelated mounts,
+        // including Magisk's own su injection layer, and silently kill root.
+        aliases.iter().any(|p| is_under(p.as_str(), hide))
     })
+}
+
+// Mounts that provide su / magisk binaries must never be unmounted from the
+// daemon's own namespace or from granted apps due to hide_paths. Ungranted apps
+// still lose them via the dedicated is_magisk_mount() branch in revert_unmount.
+pub(crate) fn is_root_runtime_mount(info: &MountInfo) -> bool {
+    let tmp = get_magisk_tmp();
+    if !tmp.is_empty() && is_under(&info.target, tmp.as_str()) {
+        return true;
+    }
+    is_magisk_runtime_dir(&info.target)
+        && matches!(info.fs_type.as_str(), "overlay" | "tmpfs")
 }
 
 // OverlayFS records expose every layer in the mount options. A lowerdir such as
@@ -350,7 +363,7 @@ fn mount_option_paths(info: &MountInfo) -> Vec<&str> {
 }
 
 fn is_hidden_path(info: &MountInfo, hide_paths: &[&str]) -> bool {
-    if hide_paths.is_empty() {
+    if hide_paths.is_empty() || is_root_runtime_mount(info) {
         return false;
     }
     // Match every path-bearing mount field, plus overlay layer options, so that
@@ -377,7 +390,8 @@ pub(crate) fn is_exposed_mount(info: &MountInfo, hide_paths: &[&str]) -> bool {
 // untouched so fonts and theme modules keep working inside denylisted apps,
 // unless the user explicitly hides them via the hide_paths setting.
 fn should_unmount_mount(info: &MountInfo, magisk_tmp: &str, hide_paths: &[&str]) -> bool {
-    if !magisk_tmp.is_empty() && is_under(&info.target, magisk_tmp) {
+    // Never unmount the Magisk tmpfs itself; su and magisk binaries live on it.
+    if !magisk_tmp.is_empty() && info.target != magisk_tmp && is_under(&info.target, magisk_tmp) {
         return true;
     }
     if is_revealing_module_mount(info) || is_hidden_path(info, hide_paths) {

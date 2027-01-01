@@ -53,7 +53,6 @@ class SettingsViewModel : BaseViewModel() {
             selectedLanguageIndex = selectedLocaleIndex,
             selectedColorModeIndex = selectedColorIndex,
             isDynamicColorSupported = isDynamicColorSupported,
-            couiThemeEnabled = Config.couiTheme && isDynamicColorSupported,
 
             selectedUpdateChannelIndex = updateIndex,
             isCustomChannel = isCustomChannel,
@@ -109,12 +108,6 @@ class SettingsViewModel : BaseViewModel() {
         Config.colorMode = newMode.value
         ThemeState.colorMode = newMode.value
         _uiState.update { it.copy(selectedColorModeIndex = index) }
-    }
-
-    fun setCouiTheme(enabled: Boolean) {
-        Config.couiTheme = enabled
-        ThemeState.couiTheme = enabled
-        _uiState.update { it.copy(couiThemeEnabled = enabled) }
     }
 
     fun setLanguage(index: Int) {
